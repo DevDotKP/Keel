@@ -35,8 +35,13 @@ jobs:
           for p in client_id= state= nonce= code_challenge= code_challenge_method=S256; do
             case "$loc" in *"$p"*) ;; *) echo "::error::authorization URL is missing $p"; exit 1 ;; esac
           done
-          body=$(curl -sSL -A 'Mozilla/5.0 (keel-auth-canary)' --max-time 30 -w '\nFINAL_URL=%{url_effective}' "$loc")
-          if echo "$body" | grep -qiE 'deleted_client|invalid_client|disabled_client|redirect_uri_mismatch|unauthorized_client|org_internal|Access blocked'; then
+          body=$(curl -sSL -A 'Mozilla/5.0 (keel-auth-canary)' --max-time 30 -w '\nFINAL_STATUS=%{http_code} FINAL_URL=%{url_effective}' "$loc")
+          final=$(echo "$body" | tail -1)
+          echo "$final" | sed -E 's/(state|nonce|code_challenge)=[^&]+/\1=x/g'
+          # Primary signal: Google routes any client error to /signin/oauth/error.
+          # Error strings are a backup in case that path changes.
+          if echo "$final" | grep -q 'oauth/error' || ! echo "$final" | grep -q 'FINAL_STATUS=200' \
+             || echo "$body" | grep -qiE 'deleted_client|invalid_client|disabled_client|redirect_uri_mismatch|unauthorized_client|org_internal|Access blocked'; then
             echo "::error::Google rejected the OAuth client: $(echo "$body" | grep -oiE 'Error [0-9]+: [a-z_]+' | head -1)"
             exit 1
           fi
