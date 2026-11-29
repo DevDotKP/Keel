@@ -82,6 +82,7 @@ export const GET: RequestHandler = async (event) => {
 	const db = getDb(platform);
 	const resolved = await resolveGoogleUser(db, { ...claims, email });
 	if (resolved.kind === 'conflict') back('conflict', next);
+	if (resolved.kind === 'password_account') back('password_account', next);
 	const { userId } = resolved;
 
 	// Seed name and photo only where the account has none. Never overwrites a

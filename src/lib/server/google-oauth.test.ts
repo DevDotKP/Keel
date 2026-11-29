@@ -234,19 +234,28 @@ describe('resolveGoogleUser', () => {
 		expect(raw.prepare('SELECT COUNT(1) n FROM sessions').get()).toEqual({ n: 1 });
 	});
 
-	it('password account: links to the same data, revokes password, recovery code and sessions', async () => {
+	it('password account is never auto-linked: nothing changes, owner keeps password and sessions', async () => {
 		const { d1, raw } = makeDb();
 		raw.prepare("INSERT INTO users (id, email, password_hash, recovery_code_hash) VALUES ('u1', 'asha@example.com', 'ph', 'rh')").run();
 		raw.prepare("INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ('u1', 'h', '2099-01-01')").run();
-		const r = await resolveGoogleUser(d1, claims());
-		expect(r).toMatchObject({ kind: 'ok', userId: 'u1', linked: true });
+		expect(await resolveGoogleUser(d1, claims())).toEqual({ kind: 'password_account' });
 		expect(raw.prepare("SELECT google_sub, password_hash, recovery_code_hash FROM users WHERE id='u1'").get()).toEqual({
-			google_sub: 'g-123',
-			password_hash: null,
-			recovery_code_hash: null
+			google_sub: null,
+			password_hash: 'ph',
+			recovery_code_hash: 'rh'
 		});
-		expect(raw.prepare('SELECT COUNT(1) n FROM sessions').get()).toEqual({ n: 0 });
+		expect(raw.prepare('SELECT COUNT(1) n FROM sessions').get()).toEqual({ n: 1 });
 		expect(raw.prepare('SELECT COUNT(1) n FROM users').get()).toEqual({ n: 1 });
+	});
+
+	it('pre-registered password account in an attacker household: Google sign-in cannot enter it (SEC-B1)', async () => {
+		const { d1, raw } = makeDb();
+		raw.prepare("INSERT INTO users (id, email) VALUES ('att', 'attacker@example.com')").run();
+		raw.prepare("INSERT INTO users (id, email, password_hash) VALUES ('pre', 'asha@example.com', 'ph')").run();
+		raw.prepare("INSERT INTO households (id, name, created_by) VALUES ('h-att', 'Shared', 'att')").run();
+		raw.prepare("INSERT INTO household_members (household_id, user_id) VALUES ('h-att', 'pre')").run();
+		expect(await resolveGoogleUser(d1, claims())).toEqual({ kind: 'password_account' });
+		expect(raw.prepare("SELECT google_sub FROM users WHERE id='pre'").get()).toEqual({ google_sub: null });
 	});
 
 	it('email already bound to a different Google account: refuses, changes nothing', async () => {

@@ -131,7 +131,8 @@ export async function exchangeCode(
 
 export type ResolveResult =
 	| { kind: 'ok'; userId: string; created: boolean; linked: boolean; hadName: boolean; hadAvatar: boolean }
-	| { kind: 'conflict' };
+	| { kind: 'conflict' }
+	| { kind: 'password_account' };
 
 /**
  * Find or create the Keel user for a verified Google identity.
@@ -144,10 +145,11 @@ export type ResolveResult =
  * - Caller must have checked email_verified first.
  * - An account already bound to a different Google sub is never re-bound
  *   (recycled or changed email) -> conflict.
- * - Password sign-up never proved inbox ownership, so a password account could
- *   have been pre-registered by someone else. On first Google link, the
- *   password, recovery code and every existing session are revoked so only the
- *   proven owner keeps access.
+ * - A password account is never auto-linked. Password sign-up never proved
+ *   inbox ownership, so the account may have been pre-registered by someone
+ *   else, who could also have joined it to their own household or planted
+ *   data. Linking would hand the real owner's future entries to them. The
+ *   owner signs in with the password instead -> password_account.
  */
 export async function resolveGoogleUser(
 	db: D1Database,
@@ -184,20 +186,11 @@ export async function resolveGoogleUser(
 		.first<Row>();
 	if (byEmail) {
 		if (byEmail.google_sub && byEmail.google_sub !== claims.sub) return { kind: 'conflict' };
-		const stmts = [
-			db
-				.prepare('UPDATE users SET google_sub = ? WHERE id = ? AND google_sub IS NULL')
-				.bind(claims.sub, byEmail.id)
-		];
-		if (byEmail.password_hash) {
-			stmts.push(
-				db
-					.prepare('UPDATE users SET password_hash = NULL, recovery_code_hash = NULL WHERE id = ?')
-					.bind(byEmail.id),
-				db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(byEmail.id)
-			);
-		}
-		await db.batch(stmts);
+		if (byEmail.password_hash) return { kind: 'password_account' };
+		await db
+			.prepare('UPDATE users SET google_sub = ? WHERE id = ? AND google_sub IS NULL')
+			.bind(claims.sub, byEmail.id)
+			.run();
 		return {
 			kind: 'ok',
 			userId: byEmail.id,
