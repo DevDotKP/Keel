@@ -21,6 +21,7 @@
 		if (e === 'cancelled') return 'Google sign-in was cancelled. Nothing changed.';
 		if (e === 'expired') return 'Google sign-in took too long or opened in another browser. Try again here.';
 		if (e === 'conflict') return 'This email is linked to a different Google account. Sign in with that one.';
+		if (e === 'password_account') return 'This email already has a Keel password. Sign in with your email and password below.';
 		if (e === 'unverified') return 'Your Google account email is not verified.';
 		if (e === 'invalid') return 'Sign-in link expired or already used.';
 		return null;
