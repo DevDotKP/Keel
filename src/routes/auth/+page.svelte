@@ -18,6 +18,9 @@
 
 	function errorFromParam(e: string | null): string | null {
 		if (e === 'oauth') return 'Google sign-in failed. Try again.';
+		if (e === 'cancelled') return 'Google sign-in was cancelled. Nothing changed.';
+		if (e === 'expired') return 'Google sign-in took too long or opened in another browser. Try again here.';
+		if (e === 'conflict') return 'This email is linked to a different Google account. Sign in with that one.';
 		if (e === 'unverified') return 'Your Google account email is not verified.';
 		if (e === 'invalid') return 'Sign-in link expired or already used.';
 		return null;
