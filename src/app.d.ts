@@ -1,11 +1,8 @@
 // See https://svelte.dev/docs/kit/types#app.d.ts
 declare global {
 	// Augment the auto-generated Env with secrets not tracked in wrangler.jsonc.
-	// Add these via: wrangler secret put RESEND_API_KEY
+	// Add these via: wrangler pages secret put <NAME> --project-name keel
 	interface Env {
-		RESEND_API_KEY?: string;
-		MAGIC_LINK_BASE_URL?: string;
-		MAGIC_LINK_FROM_EMAIL?: string;
 		OPT_OUT_TOKEN?: string;
 		// Google OAuth — set via: wrangler secret put GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET
 		GOOGLE_CLIENT_ID?: string;

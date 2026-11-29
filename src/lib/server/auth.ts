@@ -1,12 +1,10 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import type { User } from '$lib/types';
-import { ensureUserSetup } from './bootstrap';
 
 export const SESSION_COOKIE = 'keel_session';
 export const OAUTH_STATE_COOKIE = 'keel_oauth_state';
 export const COOKIE_MAX_AGE = 60 * 60 * 24 * 30; // 30 days in seconds
-const MAGIC_LINK_TTL = 15 * 60; // 15 minutes in seconds
 
 // SHA-256 of a raw string; returns lowercase hex.
 export async function sha256(input: string): Promise<string> {
@@ -31,87 +29,8 @@ function sqliteUtc(date: Date): string {
 }
 
 /**
- * Issue a magic-link token for the given email.
- *
- * In dev (or when RESEND_API_KEY is absent) the token is returned in the
- * result so the developer can paste it into /api/auth/verify?token=…
- * In production the token is sent via email and the result is always
- * { token: null } so it's never exposed to the client.
- */
-export async function issueMagicLink(
-	db: D1Database,
-	email: string,
-	opts: { baseUrl: string; resendApiKey?: string; fromEmail?: string }
-): Promise<{ token: string | null }> {
-	// Upsert user so user_id exists before storing the token.
-	await db.prepare('INSERT OR IGNORE INTO users (email) VALUES (?)').bind(email).run();
-	const user = await db
-		.prepare('SELECT id FROM users WHERE email = ? LIMIT 1')
-		.bind(email)
-		.first<{ id: string }>();
-	if (!user) throw new Error('Failed to resolve user after upsert');
-
-	const token = randomToken();
-	const hash = await sha256(token);
-	const expiresAt = sqliteUtc(new Date(Date.now() + MAGIC_LINK_TTL * 1000));
-
-	// Invalidate any previous unused tokens for this user so only one works at a time.
-	await db
-		.prepare("UPDATE magic_link_tokens SET used_at = datetime('now') WHERE user_id = ? AND used_at IS NULL")
-		.bind(user.id)
-		.run();
-
-	await db
-		.prepare(
-			'INSERT INTO magic_link_tokens (user_id, token_hash, expires_at) VALUES (?, ?, ?)'
-		)
-		.bind(user.id, hash, expiresAt)
-		.run();
-
-	const link = `${opts.baseUrl}/api/auth/verify?token=${token}`;
-
-	if (dev || !opts.resendApiKey) {
-		// Dev path: skip email, hand the token back for manual testing.
-		console.log('[auth] magic link:', link);
-		return { token };
-	}
-
-	// Production path: send via Resend. Fire-and-forget; a delivery failure
-	// should not block the 200 response to the client.
-	// No hard-coded fallback sender: Resend refuses unverified domains, so a
-	// missing MAGIC_LINK_FROM_EMAIL must fail loudly, not dead-end silently.
-	const fromEmail = opts.fromEmail;
-	if (!fromEmail) {
-		console.error('[auth] MAGIC_LINK_FROM_EMAIL is not set; cannot send magic link');
-		return { token: null };
-	}
-	const emailRes = await fetch('https://api.resend.com/emails', {
-		method: 'POST',
-		headers: {
-			Authorization: `Bearer ${opts.resendApiKey}`,
-			'Content-Type': 'application/json'
-		},
-		body: JSON.stringify({
-			from: `Keel <${fromEmail}>`,
-			to: [email],
-			subject: 'Your Keel sign-in link',
-			html: `<p>Click the link below to sign in. It expires in 15 minutes.</p>
-<p><a href="${link}">Sign in to Keel</a></p>
-<p style="color:#888;font-size:0.85em">If you didn't request this, ignore it.</p>`
-		})
-	});
-
-	if (!emailRes.ok) {
-		// Log the error but don't surface it to the client (don't leak info).
-		console.error('[auth] Resend error', emailRes.status, await emailRes.text());
-	}
-
-	return { token: null };
-}
-
-/**
  * Create a session for the given user_id and set the session cookie.
- * Called by both the magic-link verify path and the Google OAuth callback.
+ * Called by password sign-in, sign-up and the Google OAuth callback.
  */
 export async function createSession(
 	db: D1Database,
@@ -134,48 +53,6 @@ export async function createSession(
 		sameSite: 'lax',
 		maxAge: COOKIE_MAX_AGE
 	});
-}
-
-/**
- * Verify a magic-link token.
- * On success: marks the token used, creates a session cookie, calls ensureUserSetup,
- * and returns the user. On failure: returns null.
- */
-export async function verifyMagicLink(
-	db: D1Database,
-	event: RequestEvent,
-	token: string
-): Promise<User | null> {
-	const hash = await sha256(token);
-
-	const row = await db
-		.prepare(
-			"SELECT id, user_id FROM magic_link_tokens WHERE token_hash = ? AND expires_at > datetime('now') AND used_at IS NULL LIMIT 1"
-		)
-		.bind(hash)
-		.first<{ id: string; user_id: string }>();
-
-	if (!row) return null;
-
-	// Mark used immediately so concurrent requests can't reuse it.
-	await db
-		.prepare("UPDATE magic_link_tokens SET used_at = datetime('now') WHERE id = ?")
-		.bind(row.id)
-		.run();
-
-	const user = await db
-		.prepare('SELECT id, email, created_at FROM users WHERE id = ? LIMIT 1')
-		.bind(row.user_id)
-		.first<User>();
-
-	if (!user) return null;
-
-	// Bootstrap user data (idempotent: no-op on subsequent logins).
-	await ensureUserSetup(db, user.id, user.email);
-
-	await createSession(db, event, user.id);
-
-	return user;
 }
 
 /**
