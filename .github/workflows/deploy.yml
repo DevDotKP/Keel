@@ -45,10 +45,15 @@ jobs:
 
       - name: Unit tests
         run: npm run test:unit -- --run
-        continue-on-error: true
 
       - name: Build
         run: npm run build
+
+      # Login and the app spine must pass on the built app before any deploy.
+      - name: End-to-end tests (login and smoke)
+        run: |
+          npx playwright install --with-deps chromium
+          npx playwright test
 
       - name: Apply D1 migrations (remote)
         run: npx wrangler d1 migrations apply keel-prod --remote
