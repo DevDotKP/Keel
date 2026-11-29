@@ -1,0 +1,55 @@
+name: Auth canary
+
+# Catches the failure that took Google sign-in down in Nov 2026: a deleted or
+# misconfigured OAuth client in Google Cloud. No local test can see that, so
+# this checks production every day and after every deploy. A failed run sends
+# GitHub's failed-workflow notification; silence here means it passed.
+#
+# Schedule: 03:30 UTC = 09:00 IST daily. GitHub may start scheduled runs late.
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_run:
+    workflows: ['Deploy to Cloudflare Pages']
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    env:
+      BASE: https://keel-aba.pages.dev
+    steps:
+      - name: Google sign-in starts with PKCE and reaches a live Google client
+        run: |
+          set -euo pipefail
+          loc=$(curl -fsS -o /dev/null -w '%{redirect_url}' --max-time 30 "$BASE/api/auth/google")
+          case "$loc" in
+            https://accounts.google.com/o/oauth2/v2/auth\?*) ;;
+            *) echo "::error::/api/auth/google did not redirect to Google (got: ${loc%%\?*})"; exit 1 ;;
+          esac
+          for p in client_id= state= nonce= code_challenge= code_challenge_method=S256; do
+            case "$loc" in *"$p"*) ;; *) echo "::error::authorization URL is missing $p"; exit 1 ;; esac
+          done
+          body=$(curl -sSL -A 'Mozilla/5.0 (keel-auth-canary)' --max-time 30 -w '\nFINAL_URL=%{url_effective}' "$loc")
+          if echo "$body" | grep -qiE 'deleted_client|invalid_client|disabled_client|redirect_uri_mismatch|unauthorized_client|org_internal|Access blocked'; then
+            echo "::error::Google rejected the OAuth client: $(echo "$body" | grep -oiE 'Error [0-9]+: [a-z_]+' | head -1)"
+            exit 1
+          fi
+          echo "Google sign-in page reachable"
+
+      - name: Email and password sign-in endpoint answers
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -X POST "$BASE/api/auth/login" \
+            -H 'content-type: application/json' -H "origin: $BASE" \
+            -d '{"email":"canary@example.invalid","password":"not-a-real-password"}')
+          # 401 = endpoint alive and rejecting unknown users. 429 = rate limited, also alive.
+          if [ "$code" != "401" ] && [ "$code" != "429" ]; then
+            echo "::error::/api/auth/login returned $code (expected 401)"; exit 1
+          fi
+          echo "Password sign-in endpoint alive ($code)"
