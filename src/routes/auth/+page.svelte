@@ -37,7 +37,7 @@
 
 	function proceed() {
 		// Full reload so the server hook picks up the new session cookie.
-		const next = data.next && data.next.startsWith('/') && !data.next.startsWith('//') ? data.next : '/';
+		const next = data.next ?? '/';
 		window.location.href = next;
 	}
 
