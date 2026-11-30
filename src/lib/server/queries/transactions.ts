@@ -159,8 +159,8 @@ export async function updateTransaction(
 		note: string;
 		occurred_at: string;
 	}
-): Promise<void> {
-	await db
+): Promise<boolean> {
+	const res = await db
 		.prepare(
 			`UPDATE transactions
 			 SET amount_paise = ?, category_id = ?, description = ?, note = ?, occurred_at = ?,
@@ -177,6 +177,16 @@ export async function updateTransaction(
 			account_id
 		)
 		.run();
+	return (res.meta?.changes ?? 0) > 0;
+}
+
+/** True when the id belongs to this account (deleted or not). Archived ledgers never match the active one. */
+export async function transactionInAccount(db: D1Database, id: string, account_id: string): Promise<boolean> {
+	const row = await db
+		.prepare('SELECT 1 AS ok FROM transactions WHERE id = ? AND account_id = ?')
+		.bind(id, account_id)
+		.first();
+	return !!row;
 }
 
 /**
@@ -186,11 +196,12 @@ export async function softDeleteTransaction(
 	db: D1Database,
 	id: string,
 	account_id: string
-): Promise<void> {
-	await db
+): Promise<boolean> {
+	const res = await db
 		.prepare(
 			"UPDATE transactions SET deleted_at = datetime('now') WHERE id = ? AND account_id = ? AND deleted_at IS NULL"
 		)
 		.bind(id, account_id)
 		.run();
+	return (res.meta?.changes ?? 0) > 0;
 }

@@ -5,6 +5,7 @@ import { getDb } from '$lib/server/db';
 import { listTransactions, insertTransaction } from '$lib/server/queries/transactions';
 import { getDefaultAccount } from '$lib/server/queries/accounts';
 import { notifyHouseholdOfEntry } from '$lib/server/queries/notify';
+import { beforeFreshStart } from '$lib/server/fresh-start-guard';
 
 const NewTransactionSchema = z.object({
 	category_id: z.string().optional(),
@@ -34,6 +35,9 @@ export const POST: RequestHandler = async ({ platform, locals, request }) => {
 
 	const account = await getDefaultAccount(db, locals.householdId ?? locals.userId!);
 	if (!account) throw error(409, 'No account for user');
+
+	const blocked = beforeFreshStart(account, parsed.data.occurred_at);
+	if (blocked) return blocked;
 
 	// Resolve category: the given one, else the Uncategorized system category.
 	let categoryId = parsed.data.category_id;

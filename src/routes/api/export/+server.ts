@@ -2,15 +2,7 @@ import { error, text } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getDb } from '$lib/server/db';
 import { getDefaultAccount } from '$lib/server/queries/accounts';
-import type { Transaction, Category } from '$lib/types';
-
-interface ExportRow {
-	date: string;
-	category: string;
-	description: string;
-	amount_rs: string;
-	type: string;
-}
+import { loadExportRows, buildCsv } from '$lib/server/export-csv';
 
 export const GET: RequestHandler = async ({ platform, locals, url }) => {
 	if (!locals.userId) throw error(401, 'Unauthorised');
@@ -21,25 +13,7 @@ export const GET: RequestHandler = async ({ platform, locals, url }) => {
 	const account = await getDefaultAccount(db, locals.householdId ?? locals.userId!);
 	if (!account) throw error(404, 'No account found');
 
-	// Query transactions with category names
-	const { results: transactions } = await db
-		.prepare(
-			`SELECT t.*, c.name as category_name
-       FROM transactions t
-       LEFT JOIN categories c ON t.category_id = c.id
-       WHERE t.account_id = ? AND t.deleted_at IS NULL
-       ORDER BY t.occurred_at DESC`
-		)
-		.bind(account.id)
-		.all<Transaction & { category_name: string }>();
-
-	const rows: ExportRow[] = (transactions ?? []).map((tx) => ({
-		date: tx.occurred_at.slice(0, 10),
-		category: tx.category_name || 'Uncategorized',
-		description: tx.description,
-		amount_rs: (Math.abs(tx.amount_paise) / 100).toFixed(2),
-		type: tx.amount_paise >= 0 ? 'Income' : 'Expense'
-	}));
+	const rows = await loadExportRows(db, account.id);
 
 	const timestamp = new Date().toISOString().slice(0, 10);
 
@@ -58,18 +32,7 @@ export const GET: RequestHandler = async ({ platform, locals, url }) => {
 	}
 
 	// CSV format
-	const csv = [
-		['Date', 'Category', 'Description', 'Amount (₹)', 'Type'].join(','),
-		...rows.map((row) =>
-			[
-				row.date,
-				`"${row.category.replace(/"/g, '""')}"`,
-				`"${row.description.replace(/"/g, '""')}"`,
-				row.amount_rs,
-				row.type
-			].join(',')
-		)
-	].join('\n');
+	const csv = buildCsv(rows);
 
 	return text(csv, {
 		headers: {

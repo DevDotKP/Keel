@@ -2,7 +2,8 @@ import { error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { z } from 'zod';
 import { getDb } from '$lib/server/db';
-import { softDeleteTransaction, updateTransaction } from '$lib/server/queries/transactions';
+import { softDeleteTransaction, updateTransaction, transactionInAccount } from '$lib/server/queries/transactions';
+import { beforeFreshStart } from '$lib/server/fresh-start-guard';
 import { getDefaultAccount } from '$lib/server/queries/accounts';
 import { isDemoUser } from '$lib/server/demo';
 
@@ -34,13 +35,18 @@ export const PATCH: RequestHandler = async ({ platform, locals, params, request 
 	if (!cat) throw error(400, 'Unknown category');
 	const amount_paise = cat.kind === 'income' ? parsed.data.amount_paise : -parsed.data.amount_paise;
 
-	await updateTransaction(db, params.id, account.id, {
+	const blocked = beforeFreshStart(account, parsed.data.occurred_at);
+	if (blocked) return blocked;
+
+	const changed = await updateTransaction(db, params.id, account.id, {
 		amount_paise,
 		category_id: parsed.data.category_id,
 		description: parsed.data.description,
 		note: parsed.data.note,
 		occurred_at: parsed.data.occurred_at
 	});
+	// Not in the active ledger (an archived entry, or someone else's): say not found, change nothing.
+	if (!changed && !(await transactionInAccount(db, params.id, account.id))) throw error(404, 'Not found');
 	return new Response(null, { status: 204 });
 };
 
@@ -59,6 +65,7 @@ export const DELETE: RequestHandler = async ({ platform, locals, params }) => {
 			throw error(403, `The demo keeps at least ${DEMO_MIN_ENTRIES} entries. Sign up to manage your own.`);
 		}
 	}
-	await softDeleteTransaction(db, params.id, account.id);
+	const changed = await softDeleteTransaction(db, params.id, account.id);
+	if (!changed && !(await transactionInAccount(db, params.id, account.id))) throw error(404, 'Not found');
 	return new Response(null, { status: 204 });
 };
