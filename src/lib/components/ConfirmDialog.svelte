@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { focusTrap } from '$lib/utils/sheet';
 	// Hand-styled confirm for destructive actions. Replaces the native browser
 	// confirm() so management-screen deletes match the app instead of the OS.
 	interface Props {
@@ -45,7 +46,7 @@
 		onclick={oncancel}
 		onkeydown={onKeydown}
 	></div>
-	<div class="cd-card" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="cd-title" onkeydown={onKeydown}>
+	<div class="cd-card" role="alertdialog" tabindex="-1" aria-modal="true" aria-labelledby="cd-title" onkeydown={onKeydown} use:focusTrap>
 		<h2 class="cd-title" id="cd-title">{title}</h2>
 		<p class="cd-message">{message}</p>
 		<div class="cd-actions">

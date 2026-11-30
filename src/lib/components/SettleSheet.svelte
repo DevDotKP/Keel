@@ -7,18 +7,11 @@
 	import { fly, fade } from 'svelte/transition';
 	import { invalidateAll } from '$app/navigation';
 	import Spinner from './Spinner.svelte';
-	import BelowZeroCheck from './BelowZeroCheck.svelte';
+	import MoneyField from './MoneyField.svelte';
 	import { keyboardAware } from '$lib/utils/keyboard';
 	import { focusTrap, lockScroll } from '$lib/utils/sheet';
 	import { formatDisplayDate } from '$lib/utils/date';
-	import {
-		formatPaise,
-		formatPaiseLedger,
-		parseToPaise,
-		amountInWordsIndian,
-		formatAmountInput,
-		formatAmountField
-	} from '$lib/utils/money';
+	import { formatPaise, formatPaiseLedger, formatAmountInput } from '$lib/utils/money';
 
 	interface Props {
 		open: boolean;
@@ -58,8 +51,7 @@
 		belowZero = estimatePaise < 0;
 	}
 
-	let enteredAbs = $derived(parseToPaise(balanceInput));
-	let enteredPaise = $derived(enteredAbs === null ? null : belowZero ? -enteredAbs : enteredAbs);
+	let enteredPaise = $state<number | null>(null); // MoneyField fills it from the typed text and the check
 	let drift = $derived(enteredPaise === null ? null : enteredPaise - estimatePaise);
 	let catchUp = $derived(openPeriods > 1);
 
@@ -145,32 +137,19 @@
 					</p>
 				{/if}
 
-				<div class="field">
-					<label for="settle-balance" class="field-label">What's in your bank right now?</label>
-					<div class="amount-row">
-						<span class="currency" aria-hidden="true">{belowZero ? '−₹' : '₹'}</span>
-						<input
-							id="settle-balance"
-							type="text"
-							inputmode="decimal"
-							enterkeyhint="go"
-							placeholder="0"
-							value={balanceInput}
-							oninput={(e) => (balanceInput = formatAmountField(e.currentTarget))}
-							class="amount-input money"
-							autocomplete="off"
-						/>
-					</div>
-					{#if enteredPaise !== null && amountInWordsIndian(enteredPaise)}
-						<p class="words">{enteredPaise < 0 ? 'Minus ' : ''}{amountInWordsIndian(enteredPaise)}</p>
-					{/if}
-					<div class="field-actions">
-						<BelowZeroCheck id="settle-below-zero" bind:checked={belowZero} />
+				<MoneyField
+					id="settle-balance"
+					label="What's in your bank right now?"
+					bind:paise={enteredPaise}
+					bind:raw={balanceInput}
+					bind:belowZero
+				>
+					{#snippet actions()}
 						{#if !balanceInput && estimatePaise !== 0}
 							<button type="button" class="same-btn" onclick={useKeelCount}>Same as Keel's count</button>
 						{/if}
-					</div>
-				</div>
+					{/snippet}
+				</MoneyField>
 
 				<div class="drift" aria-live="polite">
 					{#if drift === 0}
@@ -311,58 +290,12 @@
 		font-variant-numeric: tabular-nums lining-nums;
 	}
 
-	.field {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-2);
-	}
 
-	.field-label {
-		font-size: 1rem;
-		font-weight: 600;
-		color: var(--color-text);
-	}
 
-	.amount-row {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-	}
 
-	.currency {
-		font-family: var(--font-display);
-		font-size: 1.75rem;
-		color: var(--color-text-muted);
-		line-height: 1;
-	}
 
-	.amount-input {
-		flex: 1;
-		min-width: 0;
-		font-family: var(--font-display);
-		font-size: 2.25rem;
-		font-weight: 700;
-		border: none;
-		border-bottom: 2px solid var(--color-border);
-		border-radius: 0;
-		background: transparent;
-		padding: var(--space-1) 0;
-		color: var(--color-text);
-		scroll-margin-block: var(--space-6);
-	}
 
-	.amount-input:focus {
-		outline: none;
-		border-bottom-color: var(--color-gold);
-	}
 
-	.field-actions {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-2);
-	}
 
 	.same-btn {
 		min-height: var(--tap-target);
@@ -376,10 +309,6 @@
 		cursor: pointer;
 	}
 
-	.words {
-		font-size: 0.8125rem;
-		color: var(--color-text-subtle);
-	}
 
 	/* Reserve one line so the layout doesn't jump as the difference appears. */
 	.drift {
