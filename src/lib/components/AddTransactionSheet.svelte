@@ -1,10 +1,12 @@
 <script lang="ts">
-	import { Mic, Square, X, Check, Plus } from 'lucide-svelte';
+	import { Mic, Square, X, Check, Plus, Repeat } from 'lucide-svelte';
 	import { fly, fade } from 'svelte/transition';
 	import Spinner from './Spinner.svelte';
 	import { invalidateAll } from '$app/navigation';
 	import { keyboardAware, dismissKeyboard } from '$lib/utils/keyboard';
-	import { parseToPaise, formatPaise, formatAmountInput, amountInWordsIndian } from '$lib/utils/money';
+	import { focusTrap, lockScroll } from '$lib/utils/sheet';
+	import { toast } from '$lib/stores/toast';
+	import { parseToPaise, formatPaise, formatAmountInput, amountInWordsIndian, formatAmountField } from '$lib/utils/money';
 	import { parseFlexDate, nowIso, formatIstTime } from '$lib/utils/date';
 	import {
 		shouldUseWebSpeech,
@@ -194,6 +196,32 @@
 		invalidateAll(); // background sync; pendingCats dedupes once prop catches up
 		showNewCategory = false;
 		newCatName = '';
+	}
+
+	// ── Stop a recurring item from one of its entries ───────────────────────
+	// People open the salary entry to stop the salary, not the recurring page.
+	// Only offered while the item still runs (repeats comes from the list query).
+	let repeatSource = $derived.by(() => {
+		const m = editingTx?.repeats ? editingTx.recurring_source?.match(/^(income|expense):(.+)$/) : null;
+		return m ? { kind: m[1] as 'income' | 'expense', id: m[2] } : null;
+	});
+	let confirmStop = $state(false);
+	let stopping = $state(false);
+
+	async function stopRepeating() {
+		if (!repeatSource) return;
+		stopping = true;
+		error = null;
+		const path = repeatSource.kind === 'income' ? 'recurring-income' : 'recurring-expenses';
+		const res = await fetch(`/api/${path}/${repeatSource.id}`, { method: 'DELETE' }).catch(() => null);
+		stopping = false;
+		if (!res?.ok) {
+			error = 'Could not stop it. Try again.';
+			return;
+		}
+		toast.show({ message: 'Stopped. Past entries stay.' });
+		onclose();
+		void invalidateAll();
 	}
 
 	// ── Prefill from a draft (called after voice parse) ────────────────────
@@ -398,6 +426,7 @@
 		showAllCats = false;
 		showNewCategory = false;
 		newCatName = '';
+		confirmStop = false;
 	}
 
 	// ── Auto-categorize typed description (new entries only) ─────────────────
@@ -422,64 +451,6 @@
 		showNote = true; // editing always reveals the note field so it can be added or changed
 		occurredAt = editingTx.occurred_at.slice(0, 10);
 	});
-
-	// ── Body scroll lock ───────────────────────────────────────────────────
-	// overflow:hidden alone doesn't prevent background scroll on iOS Safari.
-	// position:fixed + saved top offset is the only reliable cross-platform fix.
-	let _scrollY = 0;
-	$effect(() => {
-		if (typeof document === 'undefined') return;
-		if (open) {
-			_scrollY = window.scrollY;
-			document.body.style.position = 'fixed';
-			document.body.style.top = `-${_scrollY}px`;
-			document.body.style.width = '100%';
-		} else {
-			document.body.style.position = '';
-			document.body.style.top = '';
-			document.body.style.width = '';
-			window.scrollTo(0, _scrollY);
-		}
-		return () => {
-			document.body.style.position = '';
-			document.body.style.top = '';
-			document.body.style.width = '';
-			window.scrollTo(0, _scrollY);
-		};
-	});
-
-	// ── Focus trap ─────────────────────────────────────────────────────────
-	const FOCUSABLE =
-		'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-	function focusTrap(node: HTMLElement) {
-		const getEls = () => [...node.querySelectorAll<HTMLElement>(FOCUSABLE)];
-
-		function onKeydown(e: KeyboardEvent) {
-			if (e.key !== 'Tab') return;
-			const els = getEls();
-			if (!els.length) return;
-			const first = els[0];
-			const last = els[els.length - 1];
-			if (e.shiftKey) {
-				if (document.activeElement === first) {
-					e.preventDefault();
-					last.focus();
-				}
-			} else {
-				if (document.activeElement === last) {
-					e.preventDefault();
-					first.focus();
-				}
-			}
-		}
-
-		node.addEventListener('keydown', onKeydown);
-		// Move focus into the sheet when it opens.
-		getEls()[0]?.focus();
-
-		return { destroy() { node.removeEventListener('keydown', onKeydown); } };
-	}
 </script>
 
 {#if open}
@@ -501,6 +472,7 @@
 		aria-modal="true"
 		aria-label="Add entry"
 		use:focusTrap
+		use:lockScroll
 		use:keyboardAware
 		transition:fly={{ y: 40, duration: reduce ? 0 : 240 }}
 	>
@@ -513,6 +485,30 @@
 
 		<form class="sheet-form" onsubmit={handleSubmit} novalidate>
 			<div class="sheet-body">
+				{#if repeatSource}
+					<div class="repeat-note" role="group" aria-label="Repeats automatically">
+						{#if confirmStop}
+							<p class="repeat-text">Stop future entries? This one and past ones stay.</p>
+							<div class="repeat-actions">
+								<button type="button" class="repeat-keep" onclick={() => (confirmStop = false)} disabled={stopping}>
+									Keep it
+								</button>
+								<button type="button" class="repeat-stop" onclick={stopRepeating} disabled={stopping}>
+									{#if stopping}<Spinner size={16} label="Stopping" />{:else}Stop repeating{/if}
+								</button>
+							</div>
+						{:else}
+							<p class="repeat-text">
+								<Repeat size={16} aria-hidden="true" />
+								Repeats automatically.
+							</p>
+							<button type="button" class="repeat-link" onclick={() => (confirmStop = true)}>
+								Stop repeating
+							</button>
+						{/if}
+					</div>
+				{/if}
+
 				<!-- Expense or income: drives the category list and the sign. -->
 				<div class="kind-toggle" role="radiogroup" aria-label="Expense or income">
 					<button
@@ -547,7 +543,7 @@
 							enterkeyhint="done"
 							placeholder="0"
 							value={amountRaw}
-							oninput={(e) => (amountRaw = formatAmountInput(e.currentTarget.value))}
+							oninput={(e) => (amountRaw = formatAmountField(e.currentTarget))}
 							onkeydown={onAmountKeydown}
 							class="amount-input money"
 							autocomplete="off"
@@ -794,6 +790,79 @@
 	/* The keyboard covers the home indicator, so its safe area is dead space. */
 	.sheet:global([data-keyboard]) .sheet-footer {
 		padding-bottom: var(--space-3);
+	}
+
+	/* Recurring entry: calm notice with the stop action, not an alarm. */
+	.repeat-note {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2) var(--space-3);
+		padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+		background: var(--color-surface-subtle);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
+	}
+
+	.repeat-text {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-size: 0.875rem;
+		color: var(--color-text);
+	}
+
+	.repeat-link {
+		background: none;
+		border: none;
+		padding: 0 var(--space-2);
+		color: var(--color-clay);
+		font-family: inherit;
+		font-size: 0.875rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.repeat-actions {
+		display: flex;
+		gap: var(--space-2);
+		width: 100%;
+		padding-right: var(--space-2);
+		padding-bottom: var(--space-2);
+	}
+
+	.repeat-keep,
+	.repeat-stop {
+		flex: 1;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		height: var(--tap-target);
+		border-radius: var(--radius-md);
+		font-family: inherit;
+		font-size: 0.9375rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.repeat-keep {
+		background: transparent;
+		border: 1px solid var(--color-border);
+		color: var(--color-text-muted);
+	}
+
+	/* Clay, not gold: Save stays the sheet's one primary action. */
+	.repeat-stop {
+		background: transparent;
+		border: 1px solid var(--color-clay);
+		color: var(--color-clay);
+	}
+
+	.repeat-keep:disabled,
+	.repeat-stop:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
 	}
 
 	/* Category chips: tap to pick, wrap to as many rows as needed. */

@@ -3,16 +3,15 @@
 	import { goto } from '$app/navigation';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import HelpTip from '$lib/components/HelpTip.svelte';
-	import Spinner from '$lib/components/Spinner.svelte';
-	import { formatPaise, formatPaiseLedger, parseToPaise, amountInWordsIndian } from '$lib/utils/money';
+	import SettleSheet from '$lib/components/SettleSheet.svelte';
+	import { formatPaise, formatPaiseLedger } from '$lib/utils/money';
 	import { formatDisplayDate } from '$lib/utils/date';
+	import { toast } from '$lib/stores/toast';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
 
-	let submitting = $state(false);
-	let balanceInput = $state(initialBalance());
-	let error = $state<string | null>(null);
+	let settleOpen = $state(false);
 
 	onMount(() => {
 		// Funnel event: viewed the settle page. Completion is derived from
@@ -24,50 +23,16 @@
 		}).catch(() => {});
 	});
 
-	// Prefill with Keel's estimate so the user confirms or adjusts, not types from zero.
-	function initialBalance(): string {
-		if (!data.period || data.estimatePaise <= 0) return '';
-		return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(
-			data.estimatePaise / 100
-		);
-	}
-
 	let catById = $derived(new Map(data.categories.map((c) => [c.id, c])));
-	let enteredPaise = $derived(parseToPaise(balanceInput));
-	let drift = $derived(enteredPaise !== null ? enteredPaise - data.estimatePaise : null);
-
-	function handleBalanceInput(e: Event) {
-		const raw = (e.currentTarget as HTMLInputElement).value.replace(/[^\d.]/g, '');
-		if (!raw) { balanceInput = ''; return; }
-		const hasTrailingDot = raw.endsWith('.');
-		const num = parseFloat(raw);
-		if (isNaN(num)) { balanceInput = raw; return; }
-		const grouped = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(num);
-		balanceInput = hasTrailingDot ? grouped + '.' : grouped;
-	}
 
 	function periodRange(): string {
 		if (!data.period) return '';
 		return `${formatDisplayDate(data.period.period_start)} to ${formatDisplayDate(data.period.period_end)}`;
 	}
 
-	async function handleHarbour(freshStart: boolean) {
-		if (!data.period || enteredPaise === null) {
-			error = 'Enter your balance to settle';
-			return;
-		}
-		submitting = true;
-		error = null;
-		const res = await fetch(`/api/periods/${data.period.id}/harbour`, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ closing_balance_paise: enteredPaise, fresh_start: freshStart })
-		});
-		submitting = false;
-		if (!res.ok) {
-			error = 'Could not settle. Try again.';
-			return;
-		}
+	async function onSettled() {
+		settleOpen = false;
+		toast.show({ message: 'Settled. Keel now matches your bank.', duration: 4000 });
 		await goto('/');
 	}
 </script>
@@ -91,48 +56,26 @@
 			{/if}
 		</div>
 		<p class="page-sub">{periodRange()}</p>
-		<p class="harbour-intro">
-			Check your bank app, type what is really there, and Keel squares the difference. That is all.
-		</p>
 	</header>
 
-	<!-- The reckoning: estimate → your real balance → the difference Keel squares. -->
-	<section class="reconcile" aria-label="Reconcile your balance">
+	<!-- The action first: Keel's count and one button, before the ledger. -->
+	<section class="reconcile" aria-label="Settle up">
 		<div class="rec-estimate">
-			<span class="rec-label">Keel's estimate</span>
+			<span class="rec-label">Keel's count</span>
 			<span class="rec-estimate-val money">{formatPaise(data.estimatePaise)}</span>
 		</div>
-
-		<div class="rec-field">
-			<label for="actual-balance" class="rec-field-label">What's actually in your account?</label>
-			<p class="rec-hint">Check your bank or UPI app. Prefilled with Keel's estimate, change it if it's off.</p>
-			<div class="balance-input-row">
-				<span class="currency-symbol" aria-hidden="true">₹</span>
-				<input
-					id="actual-balance"
-					type="text"
-					inputmode="decimal"
-					placeholder="0"
-					value={balanceInput}
-					oninput={handleBalanceInput}
-					class="balance-input money"
-					aria-label="Actual balance in rupees"
-				/>
-			</div>
-			{#if enteredPaise !== null && amountInWordsIndian(enteredPaise)}
-				<p class="balance-words">{amountInWordsIndian(enteredPaise)}</p>
+		<p class="rec-hint">
+			{#if data.openPeriods > 1}
+				You haven't settled in {data.openPeriods} cycles. One step closes them all. Nothing lost.
+			{:else if data.period?.harboured_at}
+				You already settled this cycle. Settle again any time your numbers drift.
+			{:else}
+				Check your bank app, type what is really there, and Keel squares the difference.
 			{/if}
-		</div>
-
-		{#if drift !== null && drift !== 0}
-			<div class="rec-drift">
-				<span class="rec-label">Difference</span>
-				<span class="rec-drift-val money">{drift > 0 ? '+' : '−'}{formatPaiseLedger(Math.abs(drift))}</span>
-			</div>
-			<p class="drift-note">Keel files this as Uncategorized so your total stays clean. No hunting for the gap.</p>
-		{:else if drift === 0 && enteredPaise !== null}
-			<p class="drift-note">Spot on. Nothing to reconcile.</p>
-		{/if}
+		</p>
+		<button class="primary-btn" onclick={() => (settleOpen = true)} disabled={!data.period} aria-haspopup="dialog">
+			{data.period?.harboured_at ? 'Settle again' : 'Settle up'}
+		</button>
 	</section>
 
 	<section class="entries">
@@ -167,52 +110,20 @@
 			</ul>
 		{/if}
 	</section>
-
-	{#if error}
-		<p class="error" role="alert">{error}</p>
-	{/if}
-
-	<div class="actions">
-		{#if data.openPeriods > 1}
-			<!-- Amnesty: behind by several periods. Start fresh is the recommended,
-			     forgiving path; it seals them all at once. Settling one is secondary. -->
-			<p class="amnesty-note">
-				You haven't settled in {data.openPeriods} cycles. No problem: "Start fresh" closes them
-				all in one step. Nothing to catch up on, nothing lost.
-			</p>
-			<button
-				class="primary-btn"
-				disabled={submitting || enteredPaise === null}
-				onclick={() => handleHarbour(true)}
-			>
-				{#if submitting}
-					<Spinner size={18} label="Starting fresh" />
-				{:else}
-					Start fresh from today
-				{/if}
-			</button>
-			<button
-				class="secondary-btn"
-				disabled={submitting || enteredPaise === null}
-				onclick={() => handleHarbour(false)}
-			>
-				Settle only this cycle
-			</button>
-		{:else}
-			<button
-				class="primary-btn"
-				disabled={submitting || enteredPaise === null}
-				onclick={() => handleHarbour(false)}
-			>
-				{#if submitting}
-					<Spinner size={18} label="Settling" />
-				{:else}
-					Settle this cycle
-				{/if}
-			</button>
-		{/if}
-	</div>
 </div>
+
+{#if data.period}
+	<SettleSheet
+		open={settleOpen}
+		periodId={data.period.id}
+		periodEnd={data.period.period_end}
+		settledAt={data.period.harboured_at}
+		estimatePaise={data.estimatePaise}
+		openPeriods={data.openPeriods}
+		onclose={() => (settleOpen = false)}
+		onsettled={onSettled}
+	/>
+{/if}
 
 <style>
 	.harbour-page {
@@ -251,14 +162,7 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.harbour-intro {
-		font-size: 0.9375rem;
-		line-height: 1.5;
-		color: var(--color-text-muted);
-		margin-top: var(--space-1);
-	}
-
-	/* Reconcile card: the reckoning. Estimate vs your real balance vs difference. */
+	/* Settle card: Keel's count and the one action, above the ledger. */
 	.reconcile {
 		display: flex;
 		flex-direction: column;
@@ -269,8 +173,7 @@
 		border-radius: var(--radius-lg);
 	}
 
-	.rec-estimate,
-	.rec-drift {
+	.rec-estimate {
 		display: flex;
 		align-items: baseline;
 		justify-content: space-between;
@@ -289,33 +192,10 @@
 		font-variant-numeric: tabular-nums lining-nums;
 	}
 
-	.rec-field {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-2);
-		padding: var(--space-4) 0;
-		border-top: 1px solid var(--color-border);
-		border-bottom: 1px solid var(--color-border);
-	}
-
-	.rec-field-label {
-		font-size: 1rem;
-		font-weight: 600;
-		color: var(--color-text);
-	}
-
 	.rec-hint {
 		font-size: 0.8125rem;
 		color: var(--color-text-subtle);
 		line-height: 1.4;
-	}
-
-	.rec-drift-val {
-		font-family: var(--font-display);
-		font-size: 1.125rem;
-		font-weight: 700;
-		color: var(--color-text);
-		font-variant-numeric: tabular-nums lining-nums;
 	}
 
 	.entries {
@@ -387,63 +267,6 @@
 		color: var(--color-text-subtle);
 	}
 
-	.balance-input-row {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-	}
-
-	.currency-symbol {
-		font-family: var(--font-display);
-		font-size: 1.5rem;
-		color: var(--color-text-muted);
-	}
-
-	.balance-input {
-		font-family: var(--font-display);
-		font-size: 2rem;
-		font-weight: 600;
-		border: none;
-		border-bottom: 2px solid var(--color-border);
-		border-radius: 0;
-		background: transparent;
-		padding: var(--space-1) 0;
-		flex: 1;
-	}
-
-	.balance-input:focus {
-		outline: none;
-		border-bottom-color: var(--color-gold);
-	}
-
-	.balance-words {
-		font-size: 0.8125rem;
-		color: var(--color-text-subtle);
-		padding-top: var(--space-1);
-	}
-
-	.drift-note {
-		font-size: 0.875rem;
-		color: var(--color-text-muted);
-	}
-
-	.error {
-		color: var(--color-clay);
-		font-size: 0.875rem;
-	}
-
-	.actions {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-3);
-	}
-
-	.amnesty-note {
-		font-size: 0.875rem;
-		line-height: 1.5;
-		color: var(--color-text-muted);
-	}
-
 	.primary-btn {
 		display: flex;
 		align-items: center;
@@ -465,23 +288,4 @@
 		cursor: not-allowed;
 	}
 
-	.secondary-btn {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 100%;
-		height: 48px;
-		background: transparent;
-		color: var(--color-text-muted);
-		font-weight: 500;
-		font-size: 0.9375rem;
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-md);
-		cursor: pointer;
-	}
-
-	.secondary-btn:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
-	}
 </style>

@@ -1,12 +1,13 @@
 <script lang="ts">
-	import { Plus, Trash2, Anchor, ChevronRight, ChevronDown } from 'lucide-svelte';
+	import { Plus, Trash2, Anchor, ChevronRight, ChevronDown, Repeat } from 'lucide-svelte';
 	import { invalidateAll } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import AddTransactionSheet from '$lib/components/AddTransactionSheet.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import HelpTip from '$lib/components/HelpTip.svelte';
+	import SettleSheet from '$lib/components/SettleSheet.svelte';
 import OnboardingTour from '$lib/components/OnboardingTour.svelte';
-	import { formatPaise, formatPaiseLedger, parseToPaise, formatAmountInput } from '$lib/utils/money';
+	import { formatPaise, formatPaiseLedger, parseToPaise, formatAmountField } from '$lib/utils/money';
 	import { formatDisplayDate, formatIstTime } from '$lib/utils/date';
 	import { enqueueTransaction } from '$lib/utils/offline-queue';
 	import { toast } from '$lib/stores/toast';
@@ -139,11 +140,12 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 		}
 	}
 
-	function handleDelete(id: string): void {
+	function handleDelete(id: string, repeats = false): void {
 		// Hide optimistically; commit after the undo window, or restore on undo.
 		hiddenIds = [...hiddenIds, id];
 		toast.show({
-			message: 'Entry deleted',
+			// Deleting one salary entry does not stop the salary: say so.
+			message: repeats ? 'Deleted this one. It still repeats.' : 'Entry deleted',
 			actionLabel: 'Undo',
 			onAction: () => {
 				hiddenIds = hiddenIds.filter((x) => x !== id);
@@ -176,11 +178,8 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 			});
 	});
 
-	// ── Inline settle (the Harbour action, on the dashboard) ─────────────────
+	// ── Settle (the Harbour action) opens as a popup from the dashboard ───────
 	let settleOpen = $state(false);
-	let settleInput = $state('');
-	let settling = $state(false);
-	let settleError = $state<string | null>(null);
 	// Funnel event: opened the settle UI. Once per page load, fire-and-forget.
 	let settleTracked = $state(false);
 
@@ -194,25 +193,14 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 		}).catch(() => {});
 	}
 
-	async function settleCycle(): Promise<void> {
-		const summary = view?.summary;
-		const paise = parseToPaise(settleInput);
-		if (!summary || paise === null) return;
-		settling = true;
-		settleError = null;
-		const res = await fetch(`/api/periods/${summary.current_period.id}/harbour`, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ closing_balance_paise: paise })
-		});
-		settling = false;
-		if (!res.ok) {
-			settleError = 'Could not settle. Try again.';
-			return;
-		}
+	function openSettle() {
+		settleOpen = true;
+		trackSettleOpen();
+	}
+
+	async function onSettled(): Promise<void> {
 		settleOpen = false;
-		settleInput = '';
-		toast.show({ message: 'Cycle settled. Fresh start.', duration: 4000 });
+		toast.show({ message: 'Settled. Keel now matches your bank.', duration: 4000 });
 		await invalidateAll();
 	}
 
@@ -328,7 +316,7 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 						inputmode="decimal"
 						placeholder="0"
 						value={balanceNudge}
-						oninput={(e) => (balanceNudge = formatAmountInput(e.currentTarget.value))}
+						oninput={(e) => (balanceNudge = formatAmountField(e.currentTarget))}
 						class="bn-input money"
 						autocomplete="off"
 					/>
@@ -445,67 +433,23 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 				</a>
 			{:else}
 				<section class="settle-card" aria-label="Settle this cycle">
-					<button
-						class="settle-head"
-						onclick={() => { settleOpen = !settleOpen; if (settleOpen) trackSettleOpen(); }}
-						aria-expanded={settleOpen}
-						aria-controls="settle-body"
-					>
+					<button class="settle-head" onclick={openSettle} aria-haspopup="dialog">
 						<span class="harbour-disc" aria-hidden="true">
 							<Anchor size={18} />
 						</span>
 						<span class="harbour-text">
-							<span class="harbour-title">Settle up</span>
-							<span class="harbour-sub">Check your numbers against your bank · 2 min</span>
+							{#if summary.current_period.harboured_at}
+								<span class="harbour-title">Settled up</span>
+								<span class="harbour-sub">Numbers off again? Settle any time</span>
+							{:else}
+								<span class="harbour-title">Settle up</span>
+								<span class="harbour-sub">Check your numbers against your bank · 2 min</span>
+							{/if}
 						</span>
-						<span class="settle-chevron" class:open={settleOpen} aria-hidden="true">
+						<span class="settle-chevron" aria-hidden="true">
 							<ChevronRight size={20} />
 						</span>
 					</button>
-					{#if settleOpen}
-						<div class="settle-body" id="settle-body">
-							{#if summary.days_remaining > 2}
-								<p class="settle-line">
-									This cycle runs until {formatDisplayDate(summary.current_period.period_end)}.
-									Settling now closes it early and starts a new one. Most people settle at the
-									end, but if your numbers feel off, go ahead.
-								</p>
-							{/if}
-							<p class="settle-line">
-								By Keel's count you have <strong class="money">{formatPaise(summary.remaining_paise)}</strong>.
-								Open your bank app: how much is really there?
-							</p>
-							<div class="settle-row">
-								<span class="settle-currency" aria-hidden="true">₹</span>
-								<label for="settle-input" class="sr-only">Balance in your bank account, in rupees</label>
-								<input
-									id="settle-input"
-									type="text"
-									inputmode="decimal"
-									placeholder="0"
-									value={settleInput}
-									oninput={(e) => (settleInput = formatAmountInput(e.currentTarget.value))}
-									class="settle-input money"
-									autocomplete="off"
-								/>
-								<button
-									class="settle-btn"
-									onclick={settleCycle}
-									disabled={settling || parseToPaise(settleInput) === null}
-								>
-									{settling ? 'Settling…' : 'Settle'}
-								</button>
-							</div>
-							{#if settleError}
-								<p class="settle-error" role="alert">{settleError}</p>
-							{/if}
-							<p class="settle-hint">
-								If the numbers differ, the gap is saved as one "Uncategorized" entry. Nothing breaks,
-								and you can sort it out later.
-							</p>
-							<a href="/harbour" class="settle-more">More options</a>
-						</div>
-					{/if}
 				</section>
 			{/if}
 		{/if}
@@ -528,6 +472,11 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 						<span class="ledger-meta">
 							{#if uncategorized}
 								<span class="uncat-dot" aria-hidden="true"></span>
+							{/if}
+							{#if tx.repeats}
+								<span class="ledger-repeats" title="Repeats automatically">
+									<Repeat size={12} aria-hidden="true" /><span class="sr-only">Repeats automatically</span>
+								</span>
 							{/if}
 							{#if tx.description}
 								<span class="ledger-cat">{cat?.name ?? 'Uncategorized'}</span>
@@ -555,7 +504,7 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 				</button>
 				<button
 					class="row-delete"
-					onclick={() => handleDelete(tx.id)}
+					onclick={() => handleDelete(tx.id, tx.repeats === 1)}
 					aria-label="Delete {tx.description || 'entry'}"
 				>
 					<Trash2 size={16} aria-hidden="true" />
@@ -610,6 +559,19 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 			<Plus size={24} aria-hidden="true" />
 		</button>
 	</div>
+
+	{#if view?.summary}
+		<SettleSheet
+			open={settleOpen}
+			periodId={view.summary.current_period.id}
+			periodEnd={view.summary.current_period.period_end}
+			settledAt={view.summary.current_period.harboured_at}
+			estimatePaise={view.summary.remaining_paise}
+			openPeriods={view.summary.open_periods}
+			onclose={() => (settleOpen = false)}
+			onsettled={onSettled}
+		/>
+	{/if}
 
 	<AddTransactionSheet
 		open={sheetOpen}
@@ -962,7 +924,7 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 			transform var(--duration-fast) var(--ease-out);
 	}
 
-	/* ── Settle card (inline Harbour) ──────────────────────────────────────── */
+	/* ── Settle card (opens the settle popup) ──────────────────────────────────────── */
 	.settle-card {
 		background: var(--color-surface);
 		border: 1px solid var(--color-border);
@@ -987,92 +949,6 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 		margin-left: auto;
 		display: flex;
 		color: var(--color-text-subtle);
-		transition: transform var(--duration-fast) var(--ease-out);
-	}
-
-	.settle-chevron.open {
-		transform: rotate(90deg);
-	}
-
-	.settle-body {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-3);
-		padding: 0 var(--space-4) var(--space-4);
-	}
-
-	.settle-line {
-		font-size: 0.9375rem;
-		line-height: 1.5;
-		color: var(--color-text-muted);
-	}
-
-	.settle-line strong {
-		color: var(--color-text);
-	}
-
-	.settle-row {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-	}
-
-	.settle-currency {
-		font-size: 1.125rem;
-		color: var(--color-text-subtle);
-	}
-
-	.settle-input {
-		flex: 1;
-		min-width: 0;
-		height: 48px;
-		padding: 0 var(--space-3);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-md);
-		background: var(--color-surface);
-		font-size: 1.125rem;
-		color: var(--color-text);
-	}
-
-	.settle-input:focus {
-		outline: none;
-		border-color: var(--color-gold);
-	}
-
-	.settle-btn {
-		flex: none;
-		height: 48px;
-		padding: 0 var(--space-5);
-		background: var(--color-gold);
-		color: var(--color-ink);
-		font-weight: 700;
-		font-size: 0.9375rem;
-		border: none;
-		border-radius: var(--radius-md);
-		cursor: pointer;
-		font-family: inherit;
-	}
-
-	.settle-btn:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
-	}
-
-	.settle-hint {
-		font-size: 0.8125rem;
-		line-height: 1.5;
-		color: var(--color-text-subtle);
-	}
-
-	.settle-error {
-		font-size: 0.875rem;
-		color: var(--color-clay);
-	}
-
-	.settle-more {
-		font-size: 0.8125rem;
-		color: var(--color-text-muted);
-		text-underline-offset: 3px;
 	}
 
 	/* ── Collapsed past cycles ─────────────────────────────────────────────── */
@@ -1244,6 +1120,12 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 	}
 
 	.ledger-cat {
+		color: var(--color-text-muted);
+	}
+
+	.ledger-repeats {
+		display: inline-flex;
+		flex: none;
 		color: var(--color-text-muted);
 	}
 
