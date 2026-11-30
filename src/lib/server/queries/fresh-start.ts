@@ -624,14 +624,19 @@ export async function undoFreshStart(
 			fs.archived_account_id,
 			fs.new_account_id
 		),
-		// 4. Bills paid in the new cycle stay paid, in the old ledger's open cycle.
+		// 4. Bills paid in the new ledger stay paid, in the old ledger's period of the same cycle (never
+		// the current one: after a rollover that would mark last cycle's bills paid this cycle). A mark
+		// with no matching old period stays on the retired ledger.
 		w(
 			`UPDATE OR IGNORE obligation_settlements
-			 SET period_id = (SELECT id FROM reconciliation_periods WHERE account_id = ?3 AND period_start = ?5)
-			 WHERE period_id IN (SELECT id FROM reconciliation_periods WHERE account_id = ?4) AND ${U}`,
+			 SET period_id = (SELECT o.id FROM reconciliation_periods o JOIN reconciliation_periods n ON n.period_start = o.period_start
+			                  WHERE n.id = obligation_settlements.period_id AND o.account_id = ?3)
+			 WHERE period_id IN (SELECT id FROM reconciliation_periods WHERE account_id = ?4)
+			   AND EXISTS (SELECT 1 FROM reconciliation_periods o JOIN reconciliation_periods n ON n.period_start = o.period_start
+			               WHERE n.id = obligation_settlements.period_id AND o.account_id = ?3)
+			   AND ${U}`,
 			fs.archived_account_id,
-			fs.new_account_id,
-			cycle.start
+			fs.new_account_id
 		)
 	];
 	// 5. Recurring rules: restore only when no sync has posted since the reset.

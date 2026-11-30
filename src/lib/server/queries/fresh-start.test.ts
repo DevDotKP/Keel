@@ -986,6 +986,43 @@ describe('Fresh Start review fixes (F1F2)', () => {
 		expect(count('SELECT COUNT(*) AS n FROM transactions WHERE id = ? AND deleted_at IS NULL', rows[0].transaction_id)).toBe(0);
 	});
 
+	it('D2: undo after the cycle rolls over keeps last cycle\'s bill mark in last cycle, so the new cycle still locks the bill', async () => {
+		at('2026-11-28T10:00:00Z');
+		const ids = seed();
+		const old = addPeriod(ids.acc, '2026-11-01', '2026-11-30', 0);
+		raw.prepare("INSERT INTO obligations (id, user_id, household_id, name, amount_paise) VALUES ('ob-rent', ?, ?, 'Rent', 1500000)").run(U, HH);
+		const paid = addTx(ids.acc, ids.rent, -1500000, '2026-11-26T12:00:00+05:30', { period: old });
+		raw.prepare("INSERT INTO obligation_settlements (obligation_id, period_id, transaction_id) VALUES ('ob-rent', ?, ?)").run(old, paid);
+		await reset(uuid(1), '2026-11-25');
+		at('2026-12-03T10:00:00Z');
+		await undoFreshStart(d1, { householdId: HH, freshStartId: uuid(1) });
+		const rows = all<{ period_start: string; transaction_id: string | null }>(
+			`SELECT p.period_start, s.transaction_id FROM obligation_settlements s JOIN reconciliation_periods p ON p.id = s.period_id
+			 WHERE s.obligation_id = 'ob-rent' AND p.account_id = ?`, ids.acc);
+		expect(rows).toEqual([{ period_start: '2026-11-01', transaction_id: paid }]);
+		expect((await summaryOf(ids.acc)).locked_obligations_paise).toBe(1500000);
+		expect(all('PRAGMA foreign_key_check')).toEqual([]);
+	});
+
+	it('D2: a bill marked in the new cycle before a rollover undo lands in the old ledger\'s same cycle, not the current one', async () => {
+		at('2026-11-28T10:00:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30', 0);
+		raw.prepare("INSERT INTO obligations (id, user_id, household_id, name, amount_paise) VALUES ('ob-rent', ?, ?, 'Rent', 1500000)").run(U, HH);
+		await reset(uuid(1), '2026-11-25');
+		const fresh = (await activeAccount())!;
+		const newPeriod = one<{ id: string }>('SELECT id FROM reconciliation_periods WHERE account_id = ?', fresh.id).id;
+		at('2026-11-27T10:00:00Z');
+		await settleObligation(d1, 'ob-rent', U, newPeriod, fresh.id, '2026-11-27T12:00:00+05:30', HH);
+		at('2026-12-03T10:00:00Z');
+		await undoFreshStart(d1, { householdId: HH, freshStartId: uuid(1) });
+		const rows = all<{ period_start: string }>(
+			`SELECT p.period_start FROM obligation_settlements s JOIN reconciliation_periods p ON p.id = s.period_id
+			 WHERE s.obligation_id = 'ob-rent' AND p.account_id = ?`, ids.acc);
+		expect(rows).toEqual([{ period_start: '2026-11-01' }]);
+		expect((await summaryOf(ids.acc)).locked_obligations_paise).toBe(1500000);
+	});
+
 	it('S7: after "Settle only this cycle" an older open cycle does not switch the confirmed opening off', async () => {
 		at('2026-12-10T10:00:00Z');
 		const ids = seed();
