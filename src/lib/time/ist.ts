@@ -39,3 +39,15 @@ export function formatShortDay(date: string): string {
 	const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 	return `${d} ${months[m - 1]}${y === istNow().getFullYear() ? '' : ` ${y}`}`;
 }
+
+/** 'October' for a calendar month (plus the year when not the current IST year), else '3 Nov to 2 Dec'. */
+export function cycleLabel(start: string, end: string): string {
+	const [sy, sm, sd] = start.split('-').map(Number);
+	const [ey, em, ed] = end.split('-').map(Number);
+	const lastDay = new Date(Date.UTC(sy, sm, 0)).getUTCDate();
+	if (sd === 1 && sy === ey && sm === em && ed === lastDay) {
+		const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+		return `${months[sm - 1]}${sy === istNow().getFullYear() ? '' : ` ${sy}`}`;
+	}
+	return `${formatShortDay(start)} to ${formatShortDay(end)}`;
+}

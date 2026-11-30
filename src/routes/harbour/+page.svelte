@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
+	import Spinner from '$lib/components/Spinner.svelte';
+	import { cycleLabel, formatShortDay } from '$lib/time/ist';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import HelpTip from '$lib/components/HelpTip.svelte';
 	import SettleSheet from '$lib/components/SettleSheet.svelte';
@@ -25,9 +27,26 @@
 
 	let catById = $derived(new Map(data.categories.map((c) => [c.id, c])));
 
-	function periodRange(): string {
-		if (!data.period) return '';
-		return `${formatDisplayDate(data.period.period_start)} to ${formatDisplayDate(data.period.period_end)}`;
+	let settle = $derived(data.settle);
+	let target = $derived(settle?.target ?? null);
+	let settleState = $derived(settle?.state ?? 'open');
+
+	let entryCount = $derived(data.transactions.length);
+	let entryCountLabel = $derived(entryCount >= 200 ? '200+' : String(entryCount));
+	let spentPaise = $derived(data.transactions.reduce((n, t) => (t.amount_paise < 0 ? n - t.amount_paise : n), 0));
+
+	let closingOld = $state(false);
+	async function closeOldCycles() {
+		if (closingOld) return;
+		closingOld = true;
+		const res = await fetch('/api/periods/amnesty', { method: 'POST' }).catch(() => null);
+		closingOld = false;
+		if (!res?.ok) {
+			toast.show({ message: 'Could not close old cycles. Try again.', duration: 4000 });
+			return;
+		}
+		toast.show({ message: 'Old cycles closed. Nothing lost.', duration: 4000 });
+		await invalidateAll();
 	}
 
 	async function onSettled() {
@@ -55,71 +74,100 @@
 				</span>
 			{/if}
 		</div>
-		<p class="page-sub">{periodRange()}</p>
+		{#if target}
+			<p class="page-sub">{cycleLabel(target.period_start, target.period_end)}</p>
+		{/if}
 	</header>
 
 	<!-- The action first: Keel's count and one button, before the ledger. -->
 	<section class="reconcile" aria-label="Settle up">
-		<div class="rec-estimate">
-			<span class="rec-label">Keel's count</span>
-			<span class="rec-estimate-val money">{formatPaise(data.estimatePaise)}</span>
-		</div>
+		{#if target}
+			<div class="rec-estimate">
+				<span class="rec-label">Keel's count</span>
+				<span class="rec-estimate-val money">{formatPaise(target.estimate_paise)}</span>
+			</div>
+		{/if}
 		<p class="rec-hint">
-			{#if data.openPeriods > 1}
-				You haven't settled in {data.openPeriods} cycles. One step closes them all. Nothing lost.
-			{:else if data.period?.harboured_at}
+			{#if settleState === 'catch_up' && settle}
+				{settle.older_open} {settle.older_open === 1 ? 'cycle is' : 'cycles are'} still open. Close them in one tap. Every entry stays.
+			{:else if settleState === 'overdue' && settle?.grace_until}
+				This cycle is open until {formatShortDay(settle.grace_until)}. Settle it now and the new cycle starts from your bank balance.
+			{:else if settleState === 'settled'}
 				You already settled this cycle. Settle again any time your numbers drift.
 			{:else}
 				Check your bank app, type what is really there, and Keel squares the difference.
 			{/if}
 		</p>
-		<button class="primary-btn" onclick={() => (settleOpen = true)} disabled={!data.period} aria-haspopup="dialog">
-			{data.period?.harboured_at ? 'Settle again' : 'Settle up'}
-		</button>
+		{#if settleState === 'catch_up'}
+			<button class="primary-btn" onclick={closeOldCycles} disabled={closingOld}>
+				{#if closingOld}
+					<Spinner size={18} label="Closing" />
+				{:else}
+					Close old cycles
+				{/if}
+			</button>
+			{#if target}
+				<button class="secondary-btn" onclick={() => (settleOpen = true)} aria-haspopup="dialog">
+					Settle {cycleLabel(target.period_start, target.period_end)} instead
+				</button>
+			{/if}
+		{:else}
+			<button class="primary-btn" onclick={() => (settleOpen = true)} disabled={!target} aria-haspopup="dialog">
+				{#if settleState === 'overdue' && target}
+					Settle {cycleLabel(target.period_start, target.period_end)}
+				{:else if settleState === 'settled'}
+					Settle again
+				{:else}
+					Settle up
+				{/if}
+			</button>
+		{/if}
 	</section>
 
 	<section class="entries">
-		<h2 class="entries-head">What you logged this cycle</h2>
-		{#if data.transactions.length === 0}
+		{#if entryCount === 0}
 			<EmptyState heading="Nothing logged yet" body="Add entries, then come back to settle." />
 		{:else}
-			<ul class="ledger">
-				{#each data.transactions as tx (tx.id)}
-					{@const cat = catById.get(tx.category_id)}
-					{@const income = tx.amount_paise >= 0}
-					{@const uncategorized = cat?.name === 'Uncategorized' || tx.is_uncategorized_fallback === 1}
-					<li class="ledger-row">
-						<span class="ledger-main">
-							<span class="ledger-desc">{tx.description || cat?.name || 'Expense'}</span>
-							<span class="ledger-meta">
-								{#if uncategorized}
-									<span class="uncat-dot" aria-hidden="true"></span>
-								{/if}
-								{#if tx.description}
-									<span class="ledger-cat">{cat?.name ?? 'Uncategorized'}</span>
-									<span class="meta-sep" aria-hidden="true">·</span>
-								{/if}
-								<span class="ledger-date">{formatDisplayDate(tx.occurred_at)}</span>
+			<details class="entries-fold">
+				<summary class="entries-summary">
+					<span>{entryCountLabel} {entryCount === 1 ? 'entry' : 'entries'} this cycle · {formatPaise(spentPaise)} spent</span>
+					<span class="entries-view">View</span>
+				</summary>
+				<ul class="ledger">
+					{#each data.transactions as tx (tx.id)}
+						{@const cat = catById.get(tx.category_id)}
+						{@const income = tx.amount_paise >= 0}
+						{@const uncategorized = cat?.name === 'Uncategorized' || tx.is_uncategorized_fallback === 1}
+						<li class="ledger-row">
+							<span class="ledger-main">
+								<span class="ledger-desc">{tx.description || cat?.name || 'Expense'}</span>
+								<span class="ledger-meta">
+									{#if uncategorized}
+										<span class="uncat-dot" aria-hidden="true"></span>
+									{/if}
+									{#if tx.description}
+										<span class="ledger-cat">{cat?.name ?? 'Uncategorized'}</span>
+										<span class="meta-sep" aria-hidden="true">·</span>
+									{/if}
+									<span class="ledger-date">{formatDisplayDate(tx.occurred_at)}</span>
+								</span>
 							</span>
-						</span>
-						<span class="money {income ? 'money--income' : 'money--expense'}">
-							{income ? '+' : ''}{formatPaiseLedger(Math.abs(tx.amount_paise))}
-						</span>
-					</li>
-				{/each}
-			</ul>
+							<span class="money {income ? 'money--income' : 'money--expense'}">
+								{income ? '+' : ''}{formatPaiseLedger(Math.abs(tx.amount_paise))}
+							</span>
+						</li>
+					{/each}
+				</ul>
+			</details>
 		{/if}
 	</section>
 </div>
 
-{#if data.period}
+{#if target}
 	<SettleSheet
 		open={settleOpen}
-		periodId={data.period.id}
-		periodEnd={data.period.period_end}
-		settledAt={data.period.harboured_at}
-		estimatePaise={data.estimatePaise}
-		openPeriods={data.openPeriods}
+		{target}
+		state={settleState}
 		onclose={() => (settleOpen = false)}
 		onsettled={onSettled}
 	/>
@@ -259,12 +307,39 @@
 		color: var(--color-text-subtle);
 	}
 
-	.entries-head {
-		font-size: 0.75rem;
+	/* The list stays collapsed so the button sits in the first screen (UX-13). */
+	.entries-summary {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		min-height: var(--tap-target);
+		font-size: 0.875rem;
+		color: var(--color-text-muted);
+		cursor: pointer;
+		list-style: none;
+	}
+
+	.entries-summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.entries-view {
 		font-weight: 600;
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		color: var(--color-text-subtle);
+		color: var(--color-text);
+	}
+
+	.secondary-btn {
+		width: 100%;
+		min-height: var(--tap-target);
+		background: transparent;
+		color: var(--color-text-muted);
+		font-family: inherit;
+		font-weight: 500;
+		font-size: 0.9375rem;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
+		cursor: pointer;
 	}
 
 	.primary-btn {

@@ -155,6 +155,8 @@ body {
    Only when the nav is shown; auth/admin pages have no nav to clear. */
 .app-scroll.with-nav {
   padding-bottom: var(--nav-height);
+  /* A focused element scrolls clear of the fixed nav (UI-03). */
+  scroll-padding-bottom: calc(var(--nav-height) + var(--space-4));
 }
 
 /* ── Money display ─────────────────────────────────────────────────────────── */

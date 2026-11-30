@@ -58,6 +58,12 @@ export async function deleteObligation(
 	if (!res.meta.changes) throw new Error('Obligation not found');
 }
 
+function hex16(): string {
+	const b = new Uint8Array(8);
+	crypto.getRandomValues(b);
+	return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 /**
  * Settle an obligation for a period: create the expense transaction and the
  * settlement row atomically. Idempotent per period via the UNIQUE constraint.
@@ -79,13 +85,6 @@ export async function settleObligation(
 		.first<Obligation>();
 	if (!obl) throw new Error('Obligation not found');
 
-	// Already settled this period? No-op.
-	const existing = await db
-		.prepare('SELECT id FROM obligation_settlements WHERE obligation_id = ? AND period_id = ?')
-		.bind(id, period_id)
-		.first<{ id: string }>();
-	if (existing) return;
-
 	// Resolve the landing category: the obligation's, else Uncategorized.
 	let categoryId = obl.category_id;
 	if (!categoryId) {
@@ -99,24 +98,27 @@ export async function settleObligation(
 	}
 	if (!categoryId) throw new Error('No category available for obligation payment');
 
-	// Create the transaction (expense, negative), assigned to the current period.
-	// Stamp entered_by so the entry is attributed to the member who settled it.
-	const tx = await db
-		.prepare(
-			`INSERT INTO transactions
-			   (account_id, category_id, period_id, amount_paise, description, occurred_at, source, entered_by)
-			 VALUES (?, ?, ?, ?, ?, ?, 'tap', ?) RETURNING id`
-		)
-		.bind(account_id, categoryId, period_id, -Math.abs(obl.amount_paise), obl.name, occurred_at, user_id)
-		.first<{ id: string }>();
-	if (!tx) throw new Error('Failed to create obligation transaction');
-
-	await db
-		.prepare(
-			'INSERT INTO obligation_settlements (obligation_id, period_id, transaction_id) VALUES (?, ?, ?)'
-		)
-		.bind(id, period_id, tx.id)
-		.run();
+	// One guarded batch. The payment never carries a period id: a sealed cycle is never written
+	// into (MONEY-08); Settle or the carry assigns it. The settlement row keeps the current window
+	// id as the bill's "paid this cycle" key. Transaction first (settlements reference it). The loser
+	// of a race inserts nothing and returns normally (DATA-14).
+	const txId = hex16();
+	await db.batch([
+		db
+			.prepare(
+				`INSERT INTO transactions
+				   (id, account_id, category_id, period_id, amount_paise, description, occurred_at, source, entered_by)
+				 SELECT ?1, ?2, ?3, NULL, ?4, ?5, ?6, 'tap', ?7
+				  WHERE NOT EXISTS (SELECT 1 FROM obligation_settlements WHERE obligation_id = ?8 AND period_id = ?9)`
+			)
+			.bind(txId, account_id, categoryId, -Math.abs(obl.amount_paise), obl.name, occurred_at, user_id, id, period_id),
+		db
+			.prepare(
+				`INSERT OR IGNORE INTO obligation_settlements (obligation_id, period_id, transaction_id)
+				 SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM transactions WHERE id = ?3)`
+			)
+			.bind(id, period_id, txId)
+	]);
 }
 
 /**

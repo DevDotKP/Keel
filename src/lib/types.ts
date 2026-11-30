@@ -200,6 +200,8 @@ export interface ReconciliationPeriod {
 	opening_balance_paise: number;
 	closing_balance_paise: number | null; // null until harboured
 	harboured_at: string | null; // null until harboured
+	settle_seq: number; // +1 on every settle or amnesty seal
+	sealed_by: string | null; // 'settle' | 'amnesty'; null for legacy rows
 }
 
 export interface Transaction {

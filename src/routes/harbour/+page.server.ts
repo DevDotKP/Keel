@@ -2,7 +2,7 @@ import type { PageServerLoad } from './$types';
 import { redirect } from '@sveltejs/kit';
 import { getDb, getReadDb } from '$lib/server/db';
 import { resolveAccountAndCadence } from '$lib/server/context';
-import { getAccountSummary } from '$lib/server/queries/periods';
+import { getAccountSummary, getSettleView, nextDay } from '$lib/server/queries/periods';
 import { listTransactions } from '$lib/server/queries/transactions';
 import { listCategories } from '$lib/server/queries/categories';
 
@@ -14,33 +14,27 @@ export const load: PageServerLoad = async ({ platform, locals, setHeaders }) => 
 
 	const { account, cadence, harbourDay } = await resolveAccountAndCadence(rdb, locals.userId, locals.householdId ?? locals.userId!);
 	if (!account) {
-		return { period: null, estimatePaise: 0, transactions: [], categories: [], openPeriods: 0, harbourVisits: 0 };
+		return { settle: null, transactions: [], categories: [], harbourVisits: 0 };
 	}
 
-	const summary = await getAccountSummary(db, account.id, cadence, harbourDay, rdb);
-	const period = summary.current_period;
+	// The settle view reads the primary: the page right after a settle must not lag.
+	const [settle, summary] = await Promise.all([
+		getSettleView(db, account.id, cadence, harbourDay),
+		getAccountSummary(db, account.id, cadence, harbourDay, rdb)
+	]);
 
-	// Exclusive upper bound: day after period_end.
-	const to = new Date(`${period.period_end}T00:00:00`);
-	to.setDate(to.getDate() + 1);
-	const toStr = to.toISOString().slice(0, 10);
-
+	// List the entries of the cycle Settle will act on (the target), not always the current one.
 	const [transactions, categories] = await Promise.all([
-		listTransactions(rdb, {
-			account_id: account.id,
-			from: period.period_start,
-			to: toStr,
-			limit: 200
-		}),
+		settle.target
+			? listTransactions(rdb, {
+					account_id: account.id,
+					from: settle.target.period_start,
+					to: nextDay(settle.target.period_end),
+					limit: 200
+				})
+			: Promise.resolve([]),
 		listCategories(rdb, locals.householdId ?? locals.userId!)
 	]);
 
-	return {
-		period,
-		estimatePaise: summary.remaining_paise,
-		transactions,
-		categories,
-		openPeriods: summary.open_periods,
-		harbourVisits: summary.harbour_visits
-	};
+	return { settle, transactions, categories, harbourVisits: summary.harbour_visits };
 };

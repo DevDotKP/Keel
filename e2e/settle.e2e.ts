@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 
 // Settle up must store exactly what the user types (MONEY-04) and must accept
 // an overdrawn balance and a repeat settle without a 500 (DATA-11, UX-02).
@@ -21,7 +22,7 @@ async function signUp(page: Page, email: string, password: string) {
 }
 
 async function settleAmount(page: Page, amount: string, belowZero: boolean) {
-	await page.getByRole('button', { name: /^(Settle up|Settled up)/ }).click();
+	await page.getByRole('button', { name: /^(Next settle|Settle up|Settled up)/ }).click();
 	const sheet = page.getByRole('dialog', { name: 'Settle up' });
 	await expect(sheet).toBeVisible();
 	await sheet.getByLabel("What's in your bank right now?").fill(amount);
@@ -62,4 +63,80 @@ test('settle stores what was typed, then a below-zero correction, with no 500', 
 	await page.reload();
 	await settleAmount(page, '5,000', true);
 	expect(await balancePaise(page)).toBe(-500000);
+});
+
+// UX-13, UI-03, UX-02 at the smallest supported phone.
+test.describe('small phone', () => {
+	test.use({ viewport: { width: 360, height: 640 } });
+
+	async function startAccount(page: Page, tag: string) {
+		await signUp(page, `${tag}+${Date.now()}@example.com`, 'settle-pass-123');
+		await page.getByRole('button', { name: 'Skip for now' }).click();
+		await page.waitForURL((u) => u.pathname === '/');
+	}
+
+	test('UX-13 CTA visible with 50 entries', async ({ page }) => {
+		await startAccount(page, 'ux13');
+		for (let i = 0; i < 50; i++) {
+			const res = await page.request.post('/api/transactions', {
+				data: { amount_paise: 1000 + i, description: `e2e entry ${i}`, occurred_at: new Date().toISOString() }
+			});
+			expect(res.status()).toBe(201);
+		}
+		await page.goto('/harbour');
+		const button = page.getByRole('button', { name: /^Settle( up)?$/ });
+		await expect(button).toBeVisible();
+		const box = await button.boundingBox();
+		const navTop = (await page.locator('nav.app-nav').boundingBox())!.y;
+		expect(box!.y).toBeGreaterThanOrEqual(0);
+		expect(box!.y + box!.height).toBeLessThanOrEqual(navTop);
+	});
+
+	test('UI-03 no focused element under the nav', async ({ page }) => {
+		await startAccount(page, 'ui03');
+		await page.request.post('/api/transactions', {
+			data: { amount_paise: 5000, description: 'e2e focus', occurred_at: new Date().toISOString() }
+		});
+		for (const path of ['/', '/harbour']) {
+			await page.goto(path);
+			const navTop = (await page.locator('nav.app-nav').boundingBox())!.y;
+			for (let i = 0; i < 40; i++) {
+				await page.keyboard.press('Tab');
+				const rect = await page.evaluate(() => {
+					const el = document.activeElement;
+					if (!el || el === document.body || el.closest('nav.app-nav')) return null;
+					const r = el.getBoundingClientRect();
+					return { top: r.top, bottom: r.bottom };
+				});
+				if (rect) expect(rect.top).toBeLessThan(navTop);
+			}
+		}
+	});
+
+	test('UX-02 one tap closes old cycles', async ({ page }) => {
+		await startAccount(page, 'ux02');
+		await page.request.post('/api/transactions', {
+			data: { amount_paise: 5000, description: 'e2e old', occurred_at: new Date().toISOString() }
+		});
+		const acc = await (await page.request.get('/api/account')).json();
+		// Two older open cycles, written straight to the local D1 the preview server uses.
+		const sql = [
+			['2026-01-01', '2026-01-31'],
+			['2026-02-01', '2026-02-28']
+		]
+			.map(
+				([a, b]) =>
+					`INSERT INTO reconciliation_periods (account_id, period_start, period_end, cadence, opening_balance_paise) VALUES ('${acc.current_period.account_id}', '${a}', '${b}', 'monthly', 0)`
+			)
+			.join('; ');
+		execFileSync('npx', ['wrangler', 'd1', 'execute', 'keel-prod', '--local', '--command', sql], { stdio: 'pipe' });
+		await page.reload();
+		await expect(page.getByText(/cycles? still open/)).toBeVisible();
+		const [res] = await Promise.all([
+			page.waitForResponse((r) => new URL(r.url()).pathname === '/api/periods/amnesty'),
+			page.getByRole('button', { name: 'Close old cycles' }).click()
+		]);
+		expect(res.status()).toBe(200);
+		await expect(page.getByText(/cycles? still open/)).toBeHidden();
+	});
 });

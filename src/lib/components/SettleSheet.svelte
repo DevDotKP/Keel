@@ -11,21 +11,25 @@
 	import { keyboardAware } from '$lib/utils/keyboard';
 	import { focusTrap, lockScroll } from '$lib/utils/sheet';
 	import { formatDisplayDate } from '$lib/utils/date';
+	import { cycleLabel, formatShortDay, addDaysYmd } from '$lib/time/ist';
+	import type { SettleState, SettleTarget } from '$lib/server/queries/periods';
 	import { formatPaise, formatPaiseLedger, formatAmountInput } from '$lib/utils/money';
 
 	interface Props {
 		open: boolean;
-		periodId: string;
-		periodEnd: string; // YYYY-MM-DD
-		settledAt: string | null; // set when this cycle was already settled once
-		estimatePaise: number; // Keel's count
-		openPeriods: number; // more than 1: catch-up, settling starts fresh
+		target: SettleTarget; // the cycle the server will settle
+		state: SettleState;
 		onclose: () => void;
 		onsettled: () => void | Promise<void>;
 	}
 
-	let { open, periodId, periodEnd, settledAt, estimatePaise, openPeriods, onclose, onsettled }: Props =
-		$props();
+	let { open, target, state: settleState, onclose, onsettled }: Props = $props();
+
+	let estimatePaise = $derived(target.estimate_paise);
+	let settledAt = $derived(target.harboured_at);
+	let periodEnd = $derived(target.period_end);
+	let label = $derived(cycleLabel(target.period_start, target.period_end));
+	let overdue = $derived(settleState === 'overdue');
 
 	const reduce = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -53,22 +57,20 @@
 
 	let enteredPaise = $state<number | null>(null); // MoneyField fills it from the typed text and the check
 	let drift = $derived(enteredPaise === null ? null : enteredPaise - estimatePaise);
-	let catchUp = $derived(openPeriods > 1);
-
 	let daysLeft = $derived.by(() => {
 		const today = new Date();
 		today.setHours(0, 0, 0, 0);
 		return Math.round((new Date(`${periodEnd}T00:00:00`).getTime() - today.getTime()) / 86_400_000);
 	});
 
-	async function settle(freshStart: boolean) {
+	async function settle() {
 		if (enteredPaise === null || submitting) return;
 		submitting = true;
 		error = null;
-		const res = await fetch(`/api/periods/${periodId}/harbour`, {
+		const res = await fetch(`/api/periods/${target.id}/harbour`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ closing_balance_paise: enteredPaise, fresh_start: freshStart })
+			body: JSON.stringify({ closing_balance_paise: enteredPaise, expected_settle_seq: target.settle_seq })
 		}).catch(() => null);
 		submitting = false;
 		if (!res) {
@@ -76,10 +78,17 @@
 			return;
 		}
 		if (!res.ok) {
-			// 409: the cycle rolled over while the sheet was open. Refresh onto the new one.
 			if (res.status === 409) {
-				error = 'A new cycle just started. Tap Settle again.';
-				await invalidateAll();
+				const body = (await res.json().catch(() => null)) as { code?: string; message?: string } | null;
+				if (body?.code === 'settle_conflict') {
+					// Someone else settled first: show the new count and keep the sheet open.
+					error = body.message ?? 'Someone just settled this cycle. Here are the new numbers.';
+					await invalidateAll();
+				} else {
+					error = body?.message ?? 'That cycle is closed. Settle the current one.';
+					await invalidateAll();
+					setTimeout(onclose, 2000);
+				}
 			} else {
 				error = 'Could not settle. Try again.';
 			}
@@ -90,7 +99,7 @@
 
 	function onSubmit(e: SubmitEvent) {
 		e.preventDefault();
-		void settle(catchUp);
+		void settle();
 	}
 </script>
 
@@ -118,7 +127,7 @@
 		transition:fly={{ y: 40, duration: reduce ? 0 : 240 }}
 	>
 		<div class="sheet-header">
-			<h2 id="settle-title" class="sheet-title">Settle up</h2>
+			<h2 id="settle-title" class="sheet-title">{overdue ? `Settle ${label}` : 'Settle up'}</h2>
 			<button class="icon-btn" onclick={onclose} aria-label="Close">
 				<X size={20} />
 			</button>
@@ -160,13 +169,14 @@
 					{/if}
 				</div>
 
-				{#if catchUp}
+				{#if overdue}
 					<p class="hint">
-						You haven't settled in {openPeriods} cycles. Settling starts fresh from today and closes
-						them all. Nothing lost.
+						This closes {label}. Entries from {formatShortDay(addDaysYmd(periodEnd, 1))} on count toward the next cycle.
 					</p>
 				{:else if settledAt}
-					<p class="hint">You already settled this cycle. Settling again only fixes the new gap.</p>
+					<p class="hint">
+						You settled this on {formatShortDay(settledAt.slice(0, 10))}. Settling again records only the new gap.
+					</p>
 				{:else if daysLeft > 2}
 					<p class="hint">Settle any time. This cycle still runs until {formatDisplayDate(periodEnd)}.</p>
 				{/if}
@@ -179,22 +189,12 @@
 				<button type="submit" class="submit-btn" disabled={submitting || enteredPaise === null}>
 					{#if submitting}
 						<Spinner size={18} label="Settling" />
-					{:else if catchUp}
-						Start fresh from today
+					{:else if overdue}
+						Settle {label}
 					{:else}
 						{settledAt ? 'Settle again' : 'Settle'}
 					{/if}
 				</button>
-				{#if catchUp}
-					<button
-						type="button"
-						class="secondary-btn"
-						onclick={() => settle(false)}
-						disabled={submitting || enteredPaise === null}
-					>
-						Settle only this cycle
-					</button>
-				{/if}
 			</div>
 		</form>
 	</div>
@@ -366,21 +366,7 @@
 		cursor: pointer;
 	}
 
-	.secondary-btn {
-		width: 100%;
-		height: 48px;
-		background: transparent;
-		color: var(--color-text-muted);
-		font-family: inherit;
-		font-weight: 500;
-		font-size: 0.9375rem;
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-md);
-		cursor: pointer;
-	}
-
-	.submit-btn:disabled,
-	.secondary-btn:disabled {
+	.submit-btn:disabled {
 		opacity: 0.4;
 		cursor: not-allowed;
 	}

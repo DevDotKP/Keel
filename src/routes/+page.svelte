@@ -5,6 +5,8 @@
 	import AddTransactionSheet from '$lib/components/AddTransactionSheet.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import HelpTip from '$lib/components/HelpTip.svelte';
+	import Spinner from '$lib/components/Spinner.svelte';
+	import { cycleLabel, formatShortDay } from '$lib/time/ist';
 	import SettleSheet from '$lib/components/SettleSheet.svelte';
 import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 	import { formatPaise, formatPaiseLedger, parseToPaise, formatAmountField } from '$lib/utils/money';
@@ -205,13 +207,14 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 		categories: Awaited<PageData['categories']>;
 		runway: Awaited<PageData['runway']>;
 		pastPeriods: Awaited<PageData['pastPeriods']>;
+		settle: Awaited<PageData['settle']>;
 	} | null>(null);
 	let loadError = $state(false);
 
 	$effect(() => {
-		Promise.all([data.summary, data.transactions, data.categories, data.runway, data.pastPeriods])
-			.then(([summary, transactions, categories, runway, pastPeriods]) => {
-				view = { summary, transactions, categories, runway, pastPeriods };
+		Promise.all([data.summary, data.transactions, data.categories, data.runway, data.pastPeriods, data.settle])
+			.then(([summary, transactions, categories, runway, pastPeriods, settle]) => {
+				view = { summary, transactions, categories, runway, pastPeriods, settle };
 				loadError = false;
 			})
 			.catch(() => {
@@ -237,6 +240,23 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 	function openSettle() {
 		settleOpen = true;
 		trackSettleOpen();
+	}
+
+	let settleView = $derived(view?.settle ?? null);
+	let closingOld = $state(false);
+
+	// Catch-up: seal every older open cycle at Keel's count. Always succeeds; entries stay.
+	async function closeOldCycles(): Promise<void> {
+		if (closingOld) return;
+		closingOld = true;
+		const res = await fetch('/api/periods/amnesty', { method: 'POST' }).catch(() => null);
+		closingOld = false;
+		if (!res?.ok) {
+			toast.show({ message: 'Could not close old cycles. Try again.', duration: 4000 });
+			return;
+		}
+		toast.show({ message: 'Old cycles closed. Nothing lost.', duration: 4000 });
+		await invalidateAll();
 	}
 
 	async function onSettled(): Promise<void> {
@@ -471,39 +491,54 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 						</button>
 					</div>
 				</section>
-			{:else if summary.open_periods > 1}
-				<!-- Multiple unsettled cycles: the catch-up flow (with its one-tap
-				     fresh-start option) lives on the full page. -->
-				<a href="/harbour" class="harbour-nudge" aria-label="Catch up on {summary.open_periods} unsettled cycles">
-					<span class="harbour-disc" aria-hidden="true">
-						<Anchor size={18} />
-					</span>
-					<span class="harbour-text">
-						<span class="harbour-title">Welcome back</span>
-						<span class="harbour-sub">Catch up on {summary.open_periods} cycles in one tap</span>
-					</span>
-					<ChevronRight class="harbour-chevron" size={20} aria-hidden="true" />
-				</a>
-			{:else}
-				<section class="settle-card" aria-label="Settle this cycle">
-					<button class="settle-head" onclick={openSettle} aria-haspopup="dialog">
-						<span class="harbour-disc" aria-hidden="true">
-							<Anchor size={18} />
-						</span>
-						<span class="harbour-text">
-							{#if summary.current_period.harboured_at}
-								<span class="harbour-title">Settled up</span>
-								<span class="harbour-sub">Numbers off again? Settle any time</span>
-							{:else}
-								<span class="harbour-title">Settle up</span>
-								<span class="harbour-sub">Check your numbers against your bank · 2 min</span>
+			{:else if settleView}
+				{#if settleView.state === 'catch_up'}
+					<!-- Old cycles still open: one tap closes them at Keel's count. Entries stay. -->
+					<section class="welcome-card" aria-label="Close old cycles">
+						<p class="welcome-title">{settleView.older_open} {settleView.older_open === 1 ? 'cycle' : 'cycles'} still open</p>
+						<p class="welcome-sub">Close them in one tap. Every entry stays.</p>
+						<div class="welcome-actions">
+							<button class="welcome-primary" onclick={closeOldCycles} disabled={closingOld}>
+								{#if closingOld}
+									<Spinner size={16} label="Closing" />
+								{:else}
+									Close old cycles
+								{/if}
+							</button>
+							{#if settleView.target}
+								<button class="welcome-secondary" onclick={openSettle}>
+									Settle {cycleLabel(settleView.target.period_start, settleView.target.period_end)} instead
+								</button>
 							{/if}
-						</span>
-						<span class="settle-chevron" aria-hidden="true">
-							<ChevronRight size={20} />
-						</span>
-					</button>
-				</section>
+						</div>
+					</section>
+				{:else if settleView.target}
+					<section class="settle-card" class:settle-card--quiet={settleView.state === 'open'} aria-label="Settle this cycle">
+						<button class="settle-head" onclick={openSettle} aria-haspopup="dialog">
+							<span class="harbour-disc" aria-hidden="true">
+								<Anchor size={18} />
+							</span>
+							<span class="harbour-text">
+								{#if settleView.state === 'open'}
+									<span class="harbour-title">Next settle {formatShortDay(settleView.next_settle_on)}</span>
+									<span class="harbour-sub">Settle early any time</span>
+								{:else if settleView.state === 'due'}
+									<span class="harbour-title">Settle up · 2 min</span>
+									<span class="harbour-sub">Cycle ends {formatShortDay(settleView.target.period_end)}</span>
+								{:else if settleView.state === 'overdue'}
+									<span class="harbour-title">Settle {cycleLabel(settleView.target.period_start, settleView.target.period_end)} · 2 min</span>
+									<span class="harbour-sub">Open until {formatShortDay(settleView.grace_until ?? settleView.target.period_end)}</span>
+								{:else}
+									<span class="harbour-title">Settled up</span>
+									<span class="harbour-sub">Numbers off again? Settle again</span>
+								{/if}
+							</span>
+							<span class="settle-chevron" aria-hidden="true">
+								<ChevronRight size={20} />
+							</span>
+						</button>
+					</section>
+				{/if}
 			{/if}
 		{/if}
 
@@ -613,14 +648,11 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 		</button>
 	</div>
 
-	{#if view?.summary}
+	{#if settleView?.target}
 		<SettleSheet
 			open={settleOpen}
-			periodId={view.summary.current_period.id}
-			periodEnd={view.summary.current_period.period_end}
-			settledAt={view.summary.current_period.harboured_at}
-			estimatePaise={view.summary.remaining_paise}
-			openPeriods={view.summary.open_periods}
+			target={settleView.target}
+			state={settleView.state}
 			onclose={() => (settleOpen = false)}
 			onsettled={onSettled}
 		/>
@@ -962,22 +994,6 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 		margin-top: var(--space-2);
 	}
 
-	/* Harbour: the open-loop invitation. Icon disc, two lines, chevron. Not gold. */
-	.harbour-nudge {
-		display: flex;
-		align-items: center;
-		gap: var(--space-3);
-		padding: var(--space-3) var(--space-4);
-		background: var(--color-surface);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-md);
-		text-decoration: none;
-		min-height: var(--tap-target);
-		transition:
-			border-color var(--duration-fast) var(--ease-out),
-			transform var(--duration-fast) var(--ease-out);
-	}
-
 	/* ── Settle card (opens the settle popup) ──────────────────────────────────────── */
 	.welcome-card {
 		display: flex;
@@ -1053,6 +1069,12 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 		min-height: var(--tap-target);
 	}
 
+	/* Mid-cycle: a quiet reminder, no disc accent. */
+	.settle-card--quiet .harbour-disc {
+		background: transparent;
+		color: var(--color-text-subtle);
+	}
+
 	.settle-chevron {
 		margin-left: auto;
 		display: flex;
@@ -1114,14 +1136,6 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 		padding: 0 var(--space-4) var(--space-2);
 	}
 
-	.harbour-nudge:hover {
-		border-color: var(--color-text-subtle);
-	}
-
-	.harbour-nudge:active {
-		transform: scale(0.99);
-	}
-
 	.harbour-disc {
 		flex: none;
 		display: flex;
@@ -1151,11 +1165,6 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 	.harbour-sub {
 		font-size: 0.8125rem;
 		color: var(--color-text-muted);
-	}
-
-	.harbour-nudge :global(.harbour-chevron) {
-		flex: none;
-		color: var(--color-text-subtle);
 	}
 
 	.ledger-section {

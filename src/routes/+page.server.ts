@@ -3,7 +3,7 @@ import { redirect } from '@sveltejs/kit';
 import { getDb, getReadDb } from '$lib/server/db';
 import { welcomeBackState } from '$lib/server/queries/fresh-start';
 import { formatShortDay } from '$lib/time/ist';
-import { getAccountSummary, getRunway, listRecentClosedPeriods } from '$lib/server/queries/periods';
+import { getAccountSummary, getRunway, getSettleView, listRecentClosedPeriods } from '$lib/server/queries/periods';
 import { listTransactions } from '$lib/server/queries/transactions';
 import { listCategories } from '$lib/server/queries/categories';
 import { getDefaultAccount, ACTIVE_ACCOUNT_SQL } from '$lib/server/queries/accounts';
@@ -48,6 +48,7 @@ export const load: PageServerLoad = async ({ platform, locals, setHeaders, url }
 		categories: Promise.resolve([]),
 		runway: Promise.resolve(null),
 		pastPeriods: Promise.resolve([]),
+		settle: Promise.resolve(null),
 		currentUserId: locals.userId,
 		memberEmails: {} as Record<string, string>,
 		memberNames: {} as Record<string, string>,
@@ -100,6 +101,8 @@ export const load: PageServerLoad = async ({ platform, locals, setHeaders, url }
 		categories: listCategories(rdb, hid),
 		runway: getRunway(rdb, account.id as string, cadence, harbourDay),
 		pastPeriods: listRecentClosedPeriods(rdb, account.id as string, 12),
+		// Primary, not the replica: the card right after a settle must not lag.
+		settle: getSettleView(db, account.id as string, cadence, harbourDay),
 		currentUserId: locals.userId,
 		memberEmails,
 		memberNames,

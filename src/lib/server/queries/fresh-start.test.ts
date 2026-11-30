@@ -274,7 +274,7 @@ describe('Fresh Start', () => {
 		await reset(uuid(1), '2026-11-30');
 		const fresh = (await activeAccount())!;
 		const period = await getOrCreateCurrentPeriod(d1, fresh.id, 'monthly', 'sunday');
-		await harbourPeriod(d1, period.id, fresh.id, 500000);
+		await harbourPeriod(d1, period.id, fresh.id, 500000, { currentStart: period.period_start });
 
 		await expect(undoFreshStart(d1, { householdId: HH, freshStartId: uuid(1) })).rejects.toMatchObject({ code: 'settled', status: 409 });
 		expect((await activeAccount())!.id).toBe(fresh.id);
