@@ -58,10 +58,13 @@ jobs:
           npx playwright install --with-deps chromium
           npx playwright test
 
+      # Restore the real config (with the AI binding), regenerate types the
+      # same way the earlier step does, and rebuild what gets deployed.
       - name: Restore wrangler config and rebuild for deploy
         run: |
-          git checkout -- wrangler.jsonc worker-configuration.d.ts
-          git diff --exit-code
+          git checkout -- wrangler.jsonc
+          git diff --exit-code -- wrangler.jsonc
+          npx wrangler types
           npm run build
 
       - name: Apply D1 migrations (remote)
