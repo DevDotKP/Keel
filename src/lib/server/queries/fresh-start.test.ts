@@ -24,6 +24,7 @@ import { listTransactions } from './transactions';
 import { syncRecurringExpenses } from './sync-recurring';
 import { purgeUsersWhere } from './purge';
 import { exportCsv } from '../export-csv';
+import { unsettleObligation, settleObligation } from './obligations';
 
 import { POST as resetRoute } from '../../../routes/api/fresh-start/+server';
 import { GET as previewRoute } from '../../../routes/api/fresh-start/preview/+server';
@@ -909,15 +910,15 @@ describe('Fresh Start review fixes (F1F2)', () => {
 		const rule = addRule('expense', { name: 'EMI', next: '2026-08-05', limit: 12 });
 		for (let i = 0; i < 6; i++) addTx(ids.acc, ids.rent, -100000, `2026-0${2 + i}-05T00:00:00+05:30`, { source: `expense:${rule}` });
 		await reset(uuid(1), '2026-11-01');
-		at('2026-11-20T10:00:00Z');
-		await reset(uuid(2), '2026-11-10');
+		at('2026-12-10T10:00:00Z');
+		await reset(uuid(2), '2026-12-01');
 		await purgeArchive(d1, { householdId: HH, freshStartId: uuid(1) });
 		await undoFreshStart(d1, { householdId: HH, freshStartId: uuid(2) });
-		await syncMonthly(new Date('2026-12-06T04:30:00Z'), 14);
+		await syncMonthly(new Date('2026-12-12T04:30:00Z'), 14);
 		const row = one<{ skipped_occurrences: number; purged_occurrences: number }>(
 			'SELECT skipped_occurrences, purged_occurrences FROM recurring_expenses WHERE id = ?', rule);
-		expect(row.purged_occurrences).toBeGreaterThanOrEqual(6);
-		expect(count('SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ? AND deleted_at IS NULL', `expense:${rule}`) + row.skipped_occurrences + row.purged_occurrences).toBeLessThanOrEqual(12);
+		expect(row.purged_occurrences).toBe(6);
+		expect(count('SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ? AND deleted_at IS NULL', `expense:${rule}`) + row.skipped_occurrences + row.purged_occurrences).toBe(12);
 	});
 
 	it('S6: a bill paid after the start date can be un-marked in the new cycle, and the entry goes with it', async () => {
@@ -932,6 +933,57 @@ describe('Fresh Start review fixes (F1F2)', () => {
 		const row = one<{ transaction_id: string | null }>(
 			`SELECT s.transaction_id FROM obligation_settlements s JOIN reconciliation_periods p ON p.id = s.period_id WHERE p.account_id = ?`, fresh.id);
 		expect(row.transaction_id).toBe(paid);
+		// S8: un-marking in the new cycle soft deletes the moved entry.
+		const newPeriod = one<{ period_id: string }>(
+			'SELECT s.period_id FROM obligation_settlements s JOIN reconciliation_periods p ON p.id = s.period_id WHERE p.account_id = ?', fresh.id).period_id;
+		await unsettleObligation(d1, 'ob-rent', newPeriod);
+		expect(one<{ deleted_at: string | null }>('SELECT deleted_at FROM transactions WHERE id = ?', paid).deleted_at).not.toBeNull();
+	});
+
+	it('D1: un-mark a moved bill in the new cycle, then undo: the bill is unpaid again, no settlement points at a deleted entry', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		const old = addPeriod(ids.acc, '2026-11-01', '2026-11-30', 0);
+		raw.prepare("INSERT INTO obligations (id, user_id, household_id, name, amount_paise) VALUES ('ob-rent', ?, ?, 'Rent', 1500000)").run(U, HH);
+		const paid = addTx(ids.acc, ids.rent, -1500000, '2026-11-05T12:00:00+05:30', { period: old });
+		raw.prepare("INSERT INTO obligation_settlements (obligation_id, period_id, transaction_id) VALUES ('ob-rent', ?, ?)").run(old, paid);
+		await reset(uuid(1), '2026-11-01');
+		const fresh = (await activeAccount())!;
+		const newPeriod = one<{ period_id: string }>(
+			'SELECT s.period_id FROM obligation_settlements s JOIN reconciliation_periods p ON p.id = s.period_id WHERE p.account_id = ?', fresh.id).period_id;
+		await unsettleObligation(d1, 'ob-rent', newPeriod);
+		await undoFreshStart(d1, { householdId: HH, freshStartId: uuid(1) });
+		const s = await summaryOf(ids.acc);
+		expect(s.safe_to_spend_paise).toBe(-1500000);
+		expect(s.locked_obligations_paise).toBe(1500000);
+		expect(count(
+			`SELECT COUNT(*) AS n FROM obligation_settlements s JOIN transactions t ON t.id = s.transaction_id WHERE t.deleted_at IS NOT NULL`)).toBe(0);
+		expect(all('PRAGMA foreign_key_check')).toEqual([]);
+	});
+
+	it('D1: un-mark, re-mark, undo: one settlement in the old cycle pointing at the live entry; un-marking it deletes that entry', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		const old = addPeriod(ids.acc, '2026-11-01', '2026-11-30', 0);
+		raw.prepare("INSERT INTO obligations (id, user_id, household_id, name, amount_paise) VALUES ('ob-rent', ?, ?, 'Rent', 1500000)").run(U, HH);
+		const paid = addTx(ids.acc, ids.rent, -1500000, '2026-11-05T12:00:00+05:30', { period: old });
+		raw.prepare("INSERT INTO obligation_settlements (obligation_id, period_id, transaction_id) VALUES ('ob-rent', ?, ?)").run(old, paid);
+		await reset(uuid(1), '2026-11-01');
+		const fresh = (await activeAccount())!;
+		const newPeriod = one<{ period_id: string }>(
+			'SELECT s.period_id FROM obligation_settlements s JOIN reconciliation_periods p ON p.id = s.period_id WHERE p.account_id = ?', fresh.id).period_id;
+		await unsettleObligation(d1, 'ob-rent', newPeriod);
+		await settleObligation(d1, 'ob-rent', U, newPeriod, fresh.id, '2026-11-06T12:00:00+05:30', HH);
+		await undoFreshStart(d1, { householdId: HH, freshStartId: uuid(1) });
+		const rows = all<{ period_id: string; transaction_id: string; deleted_at: string | null; period_account: string }>(
+			`SELECT s.period_id, s.transaction_id, t.deleted_at, p.account_id AS period_account
+			 FROM obligation_settlements s JOIN transactions t ON t.id = s.transaction_id JOIN reconciliation_periods p ON p.id = s.period_id
+			 WHERE s.obligation_id = 'ob-rent'`);
+		expect(rows).toHaveLength(1);
+		expect(rows[0].deleted_at).toBeNull();
+		expect(rows[0].period_account).toBe(ids.acc);
+		await unsettleObligation(d1, 'ob-rent', rows[0].period_id);
+		expect(count('SELECT COUNT(*) AS n FROM transactions WHERE id = ? AND deleted_at IS NULL', rows[0].transaction_id)).toBe(0);
 	});
 
 	it('S7: after "Settle only this cycle" an older open cycle does not switch the confirmed opening off', async () => {

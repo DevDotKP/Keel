@@ -611,6 +611,19 @@ export async function undoFreshStart(
 			fs.archived_account_id,
 			fs.new_account_id
 		),
+		// 3b. An old-cycle settlement for a moved entry whose new-cycle copy is gone (un-marked, entry
+		// deleted) is stale: drop it so it cannot point at a deleted entry. Step 4 then moves any
+		// new-cycle settlement without a UNIQUE clash.
+		w(
+			`DELETE FROM obligation_settlements
+			 WHERE period_id IN (SELECT id FROM reconciliation_periods WHERE account_id = ?3)
+			   AND transaction_id IN (SELECT transaction_id FROM fresh_start_entries WHERE fresh_start_id = ?1 AND role = 'moved')
+			   AND NOT EXISTS (SELECT 1 FROM obligation_settlements s2 JOIN reconciliation_periods p2 ON p2.id = s2.period_id
+			                   WHERE p2.account_id = ?4 AND s2.transaction_id = obligation_settlements.transaction_id)
+			   AND ${U}`,
+			fs.archived_account_id,
+			fs.new_account_id
+		),
 		// 4. Bills paid in the new cycle stay paid, in the old ledger's open cycle.
 		w(
 			`UPDATE OR IGNORE obligation_settlements
