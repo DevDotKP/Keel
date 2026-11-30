@@ -660,6 +660,220 @@ describe('Fresh Start extras', () => {
 	});
 });
 
+describe('Fresh Start review fixes (F1F)', () => {
+	const fkViolations = () => all('PRAGMA foreign_key_check');
+
+	it('B1: after the newer archive is purged, undoing the older reset is refused and one account stays active', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30', 1000000);
+		addTx(ids.acc, ids.food, -10000, '2026-11-05T12:00:00+05:30');
+		await reset(uuid(1), '2026-11-10');
+		at('2026-11-25T10:00:00Z');
+		await reset(uuid(2), '2026-11-25');
+		const current = (await activeAccount())!.id;
+		await purgeArchive(d1, { householdId: HH, freshStartId: uuid(2) });
+
+		await expect(undoFreshStart(d1, { householdId: HH, freshStartId: uuid(1) })).rejects.toMatchObject({ code: 'newer_reset', status: 409 });
+		expect(activeCount()).toBe(1);
+		expect((await activeAccount())!.id).toBe(current);
+	});
+
+	it('B1: the undo-all script leaves one active account on the same state', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30', 1000000);
+		addTx(ids.acc, ids.food, -10000, '2026-11-05T12:00:00+05:30');
+		await reset(uuid(1), '2026-11-10');
+		at('2026-11-25T10:00:00Z');
+		await reset(uuid(2), '2026-11-25');
+		const current = (await activeAccount())!.id;
+		await purgeArchive(d1, { householdId: HH, freshStartId: uuid(2) });
+
+		raw.exec(readFileSync('scripts/fresh-start-undo-all.sql', 'utf8').replaceAll('@STAMP', '2026-12-01T00:00:00.000Z'));
+		expect(activeCount()).toBe(1);
+		expect((await activeAccount())!.id).toBe(current);
+	});
+
+	it('N1: the undo-all script undoes only one of two fresh starts that share a created_at stamp', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30', 1000000);
+		await reset(uuid(1), '2026-11-10');
+		await reset(uuid(2), '2026-11-12');
+		raw.exec("UPDATE fresh_starts SET created_at = '2026-11-20T10:00:00.000Z'");
+		raw.exec(readFileSync('scripts/fresh-start-undo-all.sql', 'utf8').replaceAll('@STAMP', '2026-12-01T00:00:00.000Z'));
+		expect(count('SELECT COUNT(*) AS n FROM fresh_starts WHERE undone_at IS NOT NULL')).toBe(1);
+		expect(activeCount()).toBe(1);
+	});
+
+	it('B2: a bill paid earlier this cycle stays paid after a mid-cycle reset, and undo then a second reset then purge leave no FK error', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		const old = addPeriod(ids.acc, '2026-11-01', '2026-11-30', 0);
+		raw.prepare("INSERT INTO obligations (id, user_id, household_id, name, amount_paise) VALUES ('ob-rent', ?, ?, 'Rent', 1500000)").run(U, HH);
+		const paid = addTx(ids.acc, ids.rent, -1500000, '2026-11-05T12:00:00+05:30', { period: old });
+		raw.prepare("INSERT INTO obligation_settlements (obligation_id, period_id, transaction_id) VALUES ('ob-rent', ?, ?)").run(old, paid);
+
+		await reset(uuid(1), '2026-11-20');
+		const fresh = (await activeAccount())!;
+		await setOpeningBalance(d1, { householdId: HH, freshStartId: uuid(1), balancePaise: 2000000 });
+		const s = await summaryOf(fresh.id);
+		expect(s.locked_obligations_paise).toBe(0);
+		expect(s.safe_to_spend_paise).toBe(2000000);
+		expect(fkViolations()).toEqual([]);
+
+		await undoFreshStart(d1, { householdId: HH, freshStartId: uuid(1) });
+		expect(fkViolations()).toEqual([]);
+		await reset(uuid(2), '2026-11-20');
+		await purgeArchive(d1, { householdId: HH, freshStartId: uuid(2) });
+		expect(fkViolations()).toEqual([]);
+	});
+
+	it('B2: purging the archive does not unlock the copied settlement', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		const old = addPeriod(ids.acc, '2026-11-01', '2026-11-30', 0);
+		raw.prepare("INSERT INTO obligations (id, user_id, household_id, name, amount_paise) VALUES ('ob-rent', ?, ?, 'Rent', 1500000)").run(U, HH);
+		const paid = addTx(ids.acc, ids.rent, -1500000, '2026-11-05T12:00:00+05:30', { period: old });
+		raw.prepare("INSERT INTO obligation_settlements (obligation_id, period_id, transaction_id) VALUES ('ob-rent', ?, ?)").run(old, paid);
+		await reset(uuid(1), '2026-11-20');
+		const fresh = (await activeAccount())!;
+		await purgeArchive(d1, { householdId: HH, freshStartId: uuid(1) });
+		expect((await summaryOf(fresh.id)).locked_obligations_paise).toBe(0);
+		expect(fkViolations()).toEqual([]);
+	});
+
+	it('B3: with no budget, an unsettled earlier cycle does not carry its stale opening into safe to spend', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-10-01', '2026-10-31', 1000000);
+		addTx(ids.acc, ids.food, -600000, '2026-10-10T12:00:00+05:30');
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30', 1000000); // stale copy of the account balance
+		addTx(ids.acc, ids.income, 5000000, '2026-11-01T12:00:00+05:30');
+		expect((await summaryOf(ids.acc)).safe_to_spend_paise).toBe(5000000);
+	});
+
+	it('B3: after a Settle the confirmed opening counts', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-10-01', '2026-10-31', 1000000, true);
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30', 1000000);
+		addTx(ids.acc, ids.income, 5000000, '2026-11-01T12:00:00+05:30');
+		expect((await summaryOf(ids.acc)).safe_to_spend_paise).toBe(6000000);
+	});
+
+	it('B4: a limited rule never passes its limit across two resets', async () => {
+		at('2026-11-15T04:30:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30');
+		const rule = addRule('expense', { name: 'EMI', next: '2026-08-05', limit: 12 });
+		for (let i = 0; i < 6; i++) addTx(ids.acc, ids.rent, -100000, `2026-0${2 + i}-05T00:00:00+05:30`, { source: `expense:${rule}` });
+		await reset(uuid(1), '2026-11-01');
+
+		at('2027-03-20T10:00:00Z');
+		await reset(uuid(2), '2027-03-01');
+		const skipped = one<{ skipped_occurrences: number }>('SELECT skipped_occurrences FROM recurring_expenses WHERE id = ?', rule).skipped_occurrences;
+		const posted = count('SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ?', `expense:${rule}`);
+		expect(posted + skipped).toBeLessThanOrEqual(12);
+		expect(posted).toBe(7);
+	});
+
+	it('B5: undoing a reset does not use up a limited rule', async () => {
+		at('2026-11-15T04:30:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30');
+		const rule = addRule('expense', { name: 'EMI', next: '2026-11-05', limit: 3 });
+		await reset(uuid(1), '2026-11-01');
+		expect(count('SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ?', `expense:${rule}`)).toBe(1);
+		await undoFreshStart(d1, { householdId: HH, freshStartId: uuid(1) });
+
+		for (const day of ['2026-11-16T04:30:00Z', '2026-12-06T04:30:00Z', '2027-01-07T04:30:00Z', '2027-02-08T04:30:00Z']) {
+			at(day);
+			await syncRecurringExpenses(d1, HH);
+		}
+		expect(count('SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ? AND deleted_at IS NULL', `expense:${rule}`)).toBe(3);
+	});
+
+	it('S1: an undo that loses a race writes no period on the archived account', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-10-01', '2026-10-31', 1000000);
+		await reset(uuid(1), '2026-11-10');
+		at('2026-11-25T10:00:00Z');
+		const before = count('SELECT COUNT(*) AS n FROM reconciliation_periods WHERE account_id = ?', ids.acc);
+		const realBatch = d1.batch.bind(d1);
+		d1.batch = ((w: D1PreparedStatement[]) => {
+			raw.prepare("UPDATE fresh_starts SET undone_at = '2026-11-25T09:59:59.000Z' WHERE id = ?").run(uuid(1));
+			return realBatch(w);
+		}) as typeof d1.batch;
+		await expect(undoFreshStart(d1, { householdId: HH, freshStartId: uuid(1) })).rejects.toMatchObject({ code: 'not_undoable' });
+		expect(count('SELECT COUNT(*) AS n FROM reconciliation_periods WHERE account_id = ?', ids.acc)).toBe(before);
+	});
+
+	it('S1: a successful undo still gives the paid bill an open cycle on the old ledger', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-10-01', '2026-10-31', 1000000);
+		raw.prepare("INSERT INTO obligations (id, user_id, household_id, name, amount_paise) VALUES ('ob-1', ?, ?, 'Internet', 100000)").run(U, HH);
+		await reset(uuid(1), '2026-11-10');
+		const fresh = (await activeAccount())!;
+		const newPeriod = one<{ id: string }>('SELECT id FROM reconciliation_periods WHERE account_id = ?', fresh.id).id;
+		raw.prepare("INSERT INTO obligation_settlements (obligation_id, period_id) VALUES ('ob-1', ?)").run(newPeriod);
+		await undoFreshStart(d1, { householdId: HH, freshStartId: uuid(1) });
+		const row = one<{ account_id: string; period_start: string }>(
+			"SELECT p.account_id, p.period_start FROM obligation_settlements s JOIN reconciliation_periods p ON p.id = s.period_id WHERE s.obligation_id = 'ob-1'"
+		);
+		expect(row).toEqual({ account_id: ids.acc, period_start: '2026-11-01' });
+	});
+
+	it('S2: the opening balance equals the typed balance minus the entries already in the new cycle', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30', 1000000);
+		await reset(uuid(1), '2026-11-10');
+		const fresh = (await activeAccount())!;
+		addTx(fresh.id, ids.food, -30000, '2026-11-15T12:00:00+05:30');
+		addTx(fresh.id, ids.income, 100000, '2026-11-16T12:00:00+05:30');
+		const res = await setOpeningBalance(d1, { householdId: HH, freshStartId: uuid(1), balancePaise: 2000000 });
+		expect(res.opening_balance_paise).toBe(2000000 - (100000 - 30000));
+		expect(one<{ balance_paise: number }>('SELECT balance_paise FROM accounts WHERE id = ?', fresh.id).balance_paise).toBe(res.opening_balance_paise);
+		expect(one<{ opening_balance_paise: number }>('SELECT opening_balance_paise FROM reconciliation_periods WHERE account_id = ?', fresh.id).opening_balance_paise).toBe(res.opening_balance_paise);
+	});
+
+	it('S3: setting the opening balance touches only the first cycle of the new ledger', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30', 1000000);
+		await reset(uuid(1), '2026-11-10');
+		const fresh = (await activeAccount())!;
+		const next = addPeriod(fresh.id, '2026-12-01', '2026-12-31', 0);
+		await setOpeningBalance(d1, { householdId: HH, freshStartId: uuid(1), balancePaise: 2000000 });
+		expect(one<{ opening_balance_paise: number }>('SELECT opening_balance_paise FROM reconciliation_periods WHERE id = ?', next).opening_balance_paise).toBe(0);
+	});
+
+	it('S4: a paused rule is skipped past the reset, so reactivating it later backfills nothing', async () => {
+		at('2026-11-15T04:30:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30');
+		const rule = addRule('expense', { name: 'Rent', next: '2026-09-05' });
+		raw.prepare('UPDATE recurring_expenses SET is_active = 0 WHERE id = ?').run(rule);
+
+		await reset(uuid(1), '2026-11-01');
+		expect(count('SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ?', `expense:${rule}`)).toBe(0);
+		raw.prepare('UPDATE recurring_expenses SET is_active = 1 WHERE id = ?').run(rule);
+		at('2026-11-16T04:30:00Z');
+		await syncRecurringExpenses(d1, HH);
+		expect(count('SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ?', `expense:${rule}`)).toBe(0);
+
+		// Undo restores the paused rule's old schedule.
+		at('2026-11-17T04:30:00Z');
+		raw.prepare('UPDATE recurring_expenses SET is_active = 0 WHERE id = ?').run(rule);
+		await undoFreshStart(d1, { householdId: HH, freshStartId: uuid(1) });
+		expect(one<{ next_due_at: string; skipped_occurrences: number }>('SELECT * FROM recurring_expenses WHERE id = ?', rule)).toMatchObject({ next_due_at: '2026-09-05', skipped_occurrences: 0 });
+	});
+});
+
 describe('Fresh Start rollback scripts', () => {
 	const runScript = (file: string, stamp?: string) => {
 		let sql = readFileSync(file, 'utf8');

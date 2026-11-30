@@ -5,8 +5,9 @@
 import type { Account, HarbourCadence } from '$lib/types';
 import { istMidnight, todayIst, addDaysYmd, istNow, formatShortDay } from '$lib/time/ist';
 import { planFreshStart, type ScheduleRule } from '$lib/recurring/schedule';
-import { computePeriod, getOrCreateCurrentPeriod } from './periods';
+import { computePeriod } from './periods';
 import { getDefaultAccount } from './accounts';
+import { NOT_UNDONE_GENERATED } from './sync-recurring';
 
 export const UNDO_DAYS = 14;
 export const WELCOME_BACK_DAYS = 30;
@@ -60,10 +61,13 @@ const nowIso = () => new Date().toISOString();
 /** accounts.created_at default format ('YYYY-MM-DD HH:MM:SS'), so ordering stays consistent. */
 const sqlTime = (iso: string) => iso.replace('T', ' ').slice(0, 19);
 
-/** True when the fresh start has no newer live (not undone, not purged) fresh start in its household. */
+/**
+ * True when the fresh start has no newer fresh start in its household that was not undone.
+ * A purged newer one still counts: its archive is gone, so the older one cannot be undone past it.
+ */
 const IS_LATEST_LIVE = (f: string) => `NOT EXISTS (
 	SELECT 1 FROM fresh_starts n
-	WHERE n.household_id = ${f}.household_id AND n.undone_at IS NULL AND n.purged_at IS NULL
+	WHERE n.household_id = ${f}.household_id AND n.undone_at IS NULL
 	  AND (n.created_at > ${f}.created_at OR (n.created_at = ${f}.created_at AND n.rowid > ${f}.rowid)))`;
 
 const NEW_ACCOUNT_SETTLED = (f: string) => `EXISTS (
@@ -120,6 +124,7 @@ interface RecurringRow extends ScheduleRule {
 	category_id: string | null;
 	last_posted_at: string | null;
 	skipped_occurrences: number;
+	is_active: number;
 }
 
 // ── Preview ───────────────────────────────────────────────────────────────────
@@ -229,11 +234,11 @@ export async function resetLedger(
 	// 3. Plan every active recurring rule.
 	const [incomeRes, expenseRes, incomeCat] = await Promise.all([
 		db
-			.prepare('SELECT * FROM recurring_income WHERE household_id = ? AND deleted_at IS NULL AND is_active = 1')
+			.prepare('SELECT * FROM recurring_income WHERE household_id = ? AND deleted_at IS NULL')
 			.bind(hh)
 			.all<RecurringRow>(),
 		db
-			.prepare('SELECT * FROM recurring_expenses WHERE household_id = ? AND deleted_at IS NULL AND is_active = 1')
+			.prepare('SELECT * FROM recurring_expenses WHERE household_id = ? AND deleted_at IS NULL')
 			.bind(hh)
 			.all<RecurringRow>(),
 		db
@@ -256,13 +261,18 @@ export async function resetLedger(
 		...((expenseRes.results ?? []).map((r) => ['expense', r]) as Array<['expense', RecurringRow]>)
 	];
 	for (const [kind, rule] of rules) {
+		const paused = rule.is_active === 0;
 		const category = rule.category_id ?? (kind === 'income' ? (incomeCat?.id ?? null) : null);
-		if (!category) continue; // sync skips these too
+		if (!category && !paused) continue; // sync skips these too
+		// Posts that an undone fresh start generated and soft deleted do not count toward the limit.
 		const posted = await db
-			.prepare('SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ?')
+			.prepare(`SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ? AND ${NOT_UNDONE_GENERATED}`)
 			.bind(`${kind}:${rule.id}`)
 			.first<{ n: number }>();
-		const plan = planFreshStart(rule, startMs, nowMs, posted?.n ?? 0);
+		// Occurrences an earlier fresh start skipped count toward the limit too.
+		const postedCount = (posted?.n ?? 0) + (rule.skipped_occurrences ?? 0);
+		// A paused rule only skips: a start after now turns every occurrence up to now into a skip.
+		const plan = planFreshStart(rule, paused ? nowMs + 1 : startMs, nowMs, postedCount);
 		if (plan.skipped === 0 && plan.toPost.length === 0) continue;
 		planned.push({
 			kind,
@@ -273,7 +283,7 @@ export async function resetLedger(
 				date: p.date,
 				at: p.at,
 				amount: kind === 'income' ? rule.amount_paise : -rule.amount_paise,
-				category
+				category: category as string
 			})),
 			newNext: plan.nextDueAt,
 			lastPost: plan.toPost.length ? plan.toPost[plan.toPost.length - 1].at : null
@@ -347,6 +357,19 @@ export async function resetLedger(
 			cycle.start,
 			cycle.end,
 			cadence
+		)
+	);
+	// 6b. Bills already paid this cycle stay paid. transaction_id stays NULL so a later purge of the archive does not unlock them.
+	writes.push(
+		g(
+			`INSERT OR IGNORE INTO obligation_settlements (obligation_id, period_id, transaction_id, settled_at)
+			 SELECT s.obligation_id,
+			   (SELECT id FROM reconciliation_periods WHERE account_id = ?2 AND period_start = ?3),
+			   NULL, s.settled_at
+			 FROM obligation_settlements s JOIN reconciliation_periods op ON op.id = s.period_id
+			 WHERE op.account_id = ?4 AND op.period_start = ?3 AND ${GUARD}`,
+			cycle.start,
+			old.id
 		)
 	);
 	// 7. Expense rules follow the active ledger.
@@ -460,27 +483,24 @@ export async function setOpeningBalance(
 
 	const now = nowIso();
 	// The bank balance already includes every entry up to now, so subtract them to get the opening.
-	const sum = await db
-		.prepare(
-			`SELECT COALESCE(SUM(amount_paise), 0) AS net FROM transactions
-			 WHERE account_id = ? AND deleted_at IS NULL AND julianday(occurred_at) <= julianday(?)`
-		)
-		.bind(fs.new_account_id, now)
-		.first<{ net: number }>();
-	const opening = opts.balancePaise - (sum?.net ?? 0);
+	// The subtraction runs inside each UPDATE, so an entry added mid-request cannot skew it.
+	const OPENING = `?2 - (SELECT COALESCE(SUM(amount_paise), 0) FROM transactions
+		WHERE account_id = ?3 AND deleted_at IS NULL AND julianday(occurred_at) <= julianday(?5))`;
 
 	const G = `EXISTS (SELECT 1 FROM fresh_starts f WHERE f.id = ?1 AND f.undone_at IS NULL AND f.purged_at IS NULL
 		AND ${IS_LATEST_LIVE('f')} AND NOT ${NEW_ACCOUNT_SETTLED('f')})`;
+	const first = `period_start = (SELECT MIN(period_start) FROM reconciliation_periods WHERE account_id = ?3)`;
 	const res = await db.batch([
+		// Only the new ledger's first cycle: a later cycle's opening is not this balance's to rewrite.
 		db
 			.prepare(
-				`UPDATE reconciliation_periods SET opening_balance_paise = ?2
-				 WHERE account_id = ?3 AND harboured_at IS NULL AND ${G}`
+				`UPDATE reconciliation_periods SET opening_balance_paise = ${OPENING}
+				 WHERE account_id = ?3 AND harboured_at IS NULL AND ${first} AND ${G}`
 			)
-			.bind(fs.id, opening, fs.new_account_id),
+			.bind(fs.id, opts.balancePaise, fs.new_account_id, sqlTime(now), now),
 		db
-			.prepare(`UPDATE accounts SET balance_paise = ?2, updated_at = ?4 WHERE id = ?3 AND ${G}`)
-			.bind(fs.id, opening, fs.new_account_id, sqlTime(now)),
+			.prepare(`UPDATE accounts SET balance_paise = ${OPENING}, updated_at = ?4 WHERE id = ?3 AND ${G}`)
+			.bind(fs.id, opts.balancePaise, fs.new_account_id, sqlTime(now), now),
 		db.prepare(`UPDATE fresh_starts SET opening_balance_set_at = ?2 WHERE id = ?1 AND ${G}`).bind(fs.id, now)
 	]);
 
@@ -494,7 +514,11 @@ export async function setOpeningBalance(
 			"You've settled since your fresh start, so the opening balance is locked. Use Settle to correct it."
 		);
 	}
-	return { opening_balance_paise: opening };
+	const stored = await db
+		.prepare('SELECT balance_paise FROM accounts WHERE id = ?')
+		.bind(fs.new_account_id)
+		.first<{ balance_paise: number }>();
+	return { opening_balance_paise: stored?.balance_paise ?? 0 };
 }
 
 // ── Undo ──────────────────────────────────────────────────────────────────────
@@ -539,7 +563,7 @@ export async function undoFreshStart(
 	}
 
 	const { cadence, harbourDay } = await loadCadence(db, opts.householdId);
-	const oldPeriod = await getOrCreateCurrentPeriod(db, fs.archived_account_id, cadence, harbourDay);
+	const cycle = computePeriod(cadence, harbourDay, istNow());
 	const { results: snaps } = await db
 		.prepare('SELECT * FROM fresh_start_recurring WHERE fresh_start_id = ?')
 		.bind(fs.id)
@@ -554,9 +578,19 @@ export async function undoFreshStart(
 			.prepare(
 				`UPDATE fresh_starts SET undone_at = ?2
 				 WHERE id = ?1 AND household_id = ?3 AND undone_at IS NULL AND purged_at IS NULL AND undo_until > ?2
-				   AND ${IS_LATEST_LIVE('fresh_starts')} AND NOT ${NEW_ACCOUNT_SETTLED('fresh_starts')}`
+				   AND ${IS_LATEST_LIVE('fresh_starts')} AND NOT ${NEW_ACCOUNT_SETTLED('fresh_starts')}
+					   AND EXISTS (SELECT 1 FROM accounts WHERE id = fresh_starts.new_account_id AND archived_at IS NULL AND deleted_at IS NULL)`
 			)
 			.bind(fs.id, stamp, opts.householdId),
+		// 1b. The old ledger's current cycle, created only once the undo is claimed.
+		w(
+			`INSERT OR IGNORE INTO reconciliation_periods (account_id, period_start, period_end, cadence, opening_balance_paise)
+			 SELECT ?3, ?4, ?5, ?6, balance_paise FROM accounts WHERE id = ?3 AND ${U}`,
+			fs.archived_account_id,
+			cycle.start,
+			cycle.end,
+			cadence
+		),
 		// 2. Generated posts: soft delete, never hard delete.
 		w(
 			`UPDATE transactions SET deleted_at = ?3
@@ -576,10 +610,12 @@ export async function undoFreshStart(
 		),
 		// 4. Bills paid in the new cycle stay paid, in the old ledger's open cycle.
 		w(
-			`UPDATE OR IGNORE obligation_settlements SET period_id = ?3
+			`UPDATE OR IGNORE obligation_settlements
+			 SET period_id = (SELECT id FROM reconciliation_periods WHERE account_id = ?3 AND period_start = ?5)
 			 WHERE period_id IN (SELECT id FROM reconciliation_periods WHERE account_id = ?4) AND ${U}`,
-			oldPeriod.id,
-			fs.new_account_id
+			fs.archived_account_id,
+			fs.new_account_id,
+			cycle.start
 		)
 	];
 	// 5. Recurring rules: restore only when no sync has posted since the reset.

@@ -7,15 +7,23 @@
 --      (Households that reset twice need two runs: newest layer first, as the app's undo does.)
 -- Differences from the in-app undo: no 14-day window and no "settled since" check (this is an
 -- administrative rollback). Fresh starts whose archive was deleted permanently (purged_at set)
--- cannot be restored and are left alone.
+-- cannot be restored and are left alone, and so is every older fresh start of that household
+-- (the final count can stay above 0 for them; restore those by hand or leave them).
+-- Bills paid in the new cycle move to the old ledger's open cycle; when the old ledger has no open
+-- cycle they stay on the retired account's period (step 4, administrative path only).
 
--- 1. Pick the latest live fresh start per household and mark it undone.
+-- 1. Pick the latest fresh start per household and mark it undone. A purged newer one still counts
+--    as the latest: its archive is gone, so the older ones stay as they are. The newest created_at
+--    wins; ties break on rowid, like the app. The new ledger must still be the active one.
 UPDATE fresh_starts SET undone_at = '@STAMP'
 WHERE undone_at IS NULL AND purged_at IS NULL
-  AND created_at = (
-    SELECT MAX(g.created_at) FROM fresh_starts g
-    WHERE g.household_id = fresh_starts.household_id AND g.undone_at IS NULL AND g.purged_at IS NULL
-  );
+  AND NOT EXISTS (
+    SELECT 1 FROM fresh_starts n
+    WHERE n.household_id = fresh_starts.household_id AND n.undone_at IS NULL
+      AND (n.created_at > fresh_starts.created_at
+           OR (n.created_at = fresh_starts.created_at AND n.rowid > fresh_starts.rowid))
+  )
+  AND EXISTS (SELECT 1 FROM accounts WHERE id = fresh_starts.new_account_id AND archived_at IS NULL AND deleted_at IS NULL);
 
 -- 2. Recurring posts the reset generated: soft delete, never hard delete.
 UPDATE transactions SET deleted_at = '@STAMP'

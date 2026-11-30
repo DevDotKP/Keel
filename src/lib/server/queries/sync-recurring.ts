@@ -1,6 +1,11 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { getDefaultAccount } from './accounts';
 
+/** Excludes the posts a fresh start generated and a later undo soft deleted, so they never count toward a rule's limit. */
+export const NOT_UNDONE_GENERATED = `id NOT IN (
+	SELECT e.transaction_id FROM fresh_start_entries e JOIN fresh_starts f ON f.id = e.fresh_start_id
+	WHERE e.role = 'generated' AND f.undone_at IS NOT NULL)`;
+
 /**
  * Build a UTC ISO string from a next-due Date and an optional IST time (HH:MM).
  * If dueTime is null, returns the date-only string (fires at start of day UTC).
@@ -110,7 +115,7 @@ export async function syncRecurringIncome(db: D1Database, household_id: string):
 		// Check if this item has reached its occurrence limit
 		if (item.occurrence_limit !== null) {
 			const countRow = await db
-				.prepare(`SELECT COUNT(*) as cnt FROM transactions WHERE recurring_source = ?`)
+				.prepare(`SELECT COUNT(*) as cnt FROM transactions WHERE recurring_source = ? AND ${NOT_UNDONE_GENERATED}`)
 				.bind(`income:${item.id}`)
 				.first<{ cnt: number}>();
 			// Occurrences a fresh start skipped still count toward the limit.
@@ -203,7 +208,7 @@ export async function syncRecurringExpenses(db: D1Database, household_id: string
 		// Check if this item has reached its occurrence limit
 		if (item.occurrence_limit !== null) {
 			const countRow = await db
-				.prepare(`SELECT COUNT(*) as cnt FROM transactions WHERE recurring_source = ?`)
+				.prepare(`SELECT COUNT(*) as cnt FROM transactions WHERE recurring_source = ? AND ${NOT_UNDONE_GENERATED}`)
 				.bind(`expense:${item.id}`)
 				.first<{ cnt: number }>();
 			// Occurrences a fresh start skipped still count toward the limit.
