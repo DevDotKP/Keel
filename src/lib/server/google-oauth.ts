@@ -150,6 +150,8 @@ export type ResolveResult =
  *   else, who could also have joined it to their own household or planted
  *   data. Linking would hand the real owner's future entries to them. The
  *   owner signs in with the password instead -> password_account.
+ * - A password-less row links, but its recovery code and sessions are revoked
+ *   first, so no earlier holder keeps a way in.
  */
 export async function resolveGoogleUser(
 	db: D1Database,
@@ -187,10 +189,15 @@ export async function resolveGoogleUser(
 	if (byEmail) {
 		if (byEmail.google_sub && byEmail.google_sub !== claims.sub) return { kind: 'conflict' };
 		if (byEmail.password_hash) return { kind: 'password_account' };
-		await db
-			.prepare('UPDATE users SET google_sub = ? WHERE id = ? AND google_sub IS NULL')
-			.bind(claims.sub, byEmail.id)
-			.run();
+		// Password-less row (magic-link era). Google has now proven the inbox, so
+		// anything a previous holder of this row left behind is revoked: the
+		// recovery code (which could set a password later) and every session.
+		await db.batch([
+			db
+				.prepare('UPDATE users SET google_sub = ?, recovery_code_hash = NULL WHERE id = ? AND google_sub IS NULL')
+				.bind(claims.sub, byEmail.id),
+			db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(byEmail.id)
+		]);
 		return {
 			kind: 'ok',
 			userId: byEmail.id,
