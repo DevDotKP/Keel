@@ -123,6 +123,29 @@ export function formatAmountInput(value: string): string {
 }
 
 /**
+ * Format an amount field in place without moving the caret. Re-grouping commas
+ * on every keystroke otherwise throws the caret to the end, so fixing one digit
+ * mid-number scrambles it (change the 7 in "2,97,345" and you get "2,93,455").
+ * Counts the digits and dot before the caret, then puts the caret back after
+ * the same count in the formatted text. Returns the formatted value.
+ */
+export function formatAmountField(
+	el: Pick<HTMLInputElement, 'value' | 'selectionStart' | 'setSelectionRange'>
+): string {
+	const next = formatAmountInput(el.value);
+	if (next === el.value) return next;
+	const caret = el.selectionStart ?? el.value.length;
+	const kept = el.value.slice(0, caret).replace(/[^\d.]/g, '').length;
+	el.value = next;
+	let pos = 0;
+	for (let seen = 0; pos < next.length && seen < kept; pos++) {
+		if (/[\d.]/.test(next[pos])) seen++;
+	}
+	el.setSelectionRange(pos, pos);
+	return next;
+}
+
+/**
  * Format a paise value as a compact display string for ledger columns.
  * Always right-aligned; uses tabular lining numerals via CSS.
  */

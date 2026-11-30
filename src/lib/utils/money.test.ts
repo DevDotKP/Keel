@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatPaise, parseToPaise, formatPaiseLedger, isExpense, absPaise } from './money';
+import { formatPaise, parseToPaise, formatPaiseLedger, isExpense, absPaise, formatAmountField } from './money';
 
 describe('money utilities', () => {
 	describe('formatPaise', () => {
@@ -160,5 +160,42 @@ describe('money utilities', () => {
 				expect(paise! % 1).toBe(0);
 			});
 		});
+	});
+});
+
+// A stand-in for an <input>: value plus a caret.
+function field(value: string, caret = value.length) {
+	return {
+		value,
+		selectionStart: caret as number | null,
+		setSelectionRange(start: number) {
+			this.selectionStart = start;
+		}
+	};
+}
+
+describe('formatAmountField', () => {
+	it('keeps the caret in place when fixing a digit mid-number', () => {
+		// "2,97,345" with the 7 deleted (caret sat after the 9).
+		const el = field('2,9,345', 3);
+		expect(formatAmountField(el)).toBe('29,345');
+		expect(el.selectionStart).toBe(2);
+		// Type 5 at the caret: "295,345" regroups to "2,95,345", caret after the 5.
+		el.value = '295,345';
+		el.selectionStart = 3;
+		expect(formatAmountField(el)).toBe('2,95,345');
+		expect(el.selectionStart).toBe(4);
+	});
+
+	it('leaves the caret at the end when typing at the end', () => {
+		const el = field('12345');
+		expect(formatAmountField(el)).toBe('12,345');
+		expect(el.selectionStart).toBe(6);
+	});
+
+	it('does not touch an already formatted value', () => {
+		const el = field('1,000', 2);
+		expect(formatAmountField(el)).toBe('1,000');
+		expect(el.selectionStart).toBe(2);
 	});
 });

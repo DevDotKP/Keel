@@ -4,7 +4,7 @@
 	import Spinner from '$lib/components/Spinner.svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import { invalidateAll } from '$app/navigation';
-	import { formatPaiseLedger, parseToPaise, formatAmountInput, amountInWordsIndian } from '$lib/utils/money';
+	import { formatPaiseLedger, parseToPaise, amountInWordsIndian, formatAmountField } from '$lib/utils/money';
 	import { today, toDateString, formatDisplayDate, friendlyDueDate } from '$lib/utils/date';
 	import { resolvePaymentDate, type SalaryAnchor } from '$lib/utils/workdays';
 	import { holidaysForState, type IndianState } from '$lib/holidays';
@@ -648,7 +648,7 @@
 							<label for="obl-amount">Amount</label>
 							<div class="amount-row">
 								<span class="currency-symbol" aria-hidden="true">₹</span>
-								<input id="obl-amount" type="text" inputmode="decimal" placeholder="0" value={newAmount} oninput={(e) => (newAmount = formatAmountInput(e.currentTarget.value))} class="money" required />
+								<input id="obl-amount" type="text" inputmode="decimal" placeholder="0" value={newAmount} oninput={(e) => (newAmount = formatAmountField(e.currentTarget))} class="money" required />
 							</div>
 							{#if newAmountPaise && amountInWordsIndian(newAmountPaise)}<p class="amount-words">{amountInWordsIndian(newAmountPaise)}</p>{/if}
 						</div>
@@ -685,7 +685,7 @@
 							<label for="exp-amount">Amount</label>
 							<div class="amount-row">
 								<span class="currency-symbol" aria-hidden="true">₹</span>
-								<input id="exp-amount" type="text" inputmode="decimal" placeholder="0" value={expAmount} oninput={(e) => (expAmount = formatAmountInput(e.currentTarget.value))} class="money" required />
+								<input id="exp-amount" type="text" inputmode="decimal" placeholder="0" value={expAmount} oninput={(e) => (expAmount = formatAmountField(e.currentTarget))} class="money" required />
 							</div>
 							{#if expAmountPaise && amountInWordsIndian(expAmountPaise)}<p class="amount-words">{amountInWordsIndian(expAmountPaise)}</p>{/if}
 						</div>
@@ -733,7 +733,7 @@
 						<label for="inc-amount">Amount</label>
 						<div class="amount-row">
 							<span class="currency-symbol" aria-hidden="true">₹</span>
-							<input id="inc-amount" type="text" inputmode="decimal" placeholder="0" value={incAmount} oninput={(e) => (incAmount = formatAmountInput(e.currentTarget.value))} class="money" required />
+							<input id="inc-amount" type="text" inputmode="decimal" placeholder="0" value={incAmount} oninput={(e) => (incAmount = formatAmountField(e.currentTarget))} class="money" required />
 						</div>
 						{#if incAmountPaise && amountInWordsIndian(incAmountPaise)}<p class="amount-words">{amountInWordsIndian(incAmountPaise)}</p>{/if}
 					</div>
@@ -810,7 +810,7 @@
 			<form class="modal-form" onsubmit={(e) => { e.preventDefault(); saveEditIncome(); }}>
 				{#if incError}<p class="error" role="alert">{incError}</p>{/if}
 				<div class="field"><label for="edit-inc-name">Name</label><input id="edit-inc-name" type="text" bind:value={editIncName} maxlength="60" required /></div>
-				<div class="field"><label for="edit-inc-amount">Amount</label><div class="amount-row"><span class="currency-symbol" aria-hidden="true">₹</span><input id="edit-inc-amount" type="text" inputmode="decimal" placeholder="0" value={editIncAmount} oninput={(e) => (editIncAmount = formatAmountInput(e.currentTarget.value))} class="money" /></div></div>
+				<div class="field"><label for="edit-inc-amount">Amount</label><div class="amount-row"><span class="currency-symbol" aria-hidden="true">₹</span><input id="edit-inc-amount" type="text" inputmode="decimal" placeholder="0" value={editIncAmount} oninput={(e) => (editIncAmount = formatAmountField(e.currentTarget))} class="money" /></div></div>
 				<div class="field"><span class="field-label">Frequency</span><div class="freq-pills" role="radiogroup" aria-label="Frequency">{#each FREQUENCIES as f (f.value)}<button type="button" class="freq-pill" class:selected={editIncFrequency === f.value} onclick={() => (editIncFrequency = f.value)} aria-pressed={editIncFrequency === f.value}>{f.label}</button>{/each}</div></div>
 				<div class="field"><label for="edit-inc-next-due">Next due date</label><input id="edit-inc-next-due" type="date" bind:value={editIncNextDue} /><p class="field-hint">When the next transaction should post</p></div>
 				<div class="field"><label for="edit-inc-due-time">Time of day (optional)</label><input id="edit-inc-due-time" type="time" bind:value={editIncDueTime} /><p class="field-hint">When income lands (IST).</p></div>
@@ -847,7 +847,7 @@
 			<form class="modal-form" onsubmit={(e) => { e.preventDefault(); saveEditExpense(); }}>
 				{#if expError}<p class="error" role="alert">{expError}</p>{/if}
 				<div class="field"><label for="edit-exp-name">Name</label><input id="edit-exp-name" type="text" bind:value={editExpName} maxlength="60" required /></div>
-				<div class="field"><label for="edit-exp-amount">Amount</label><div class="amount-row"><span class="currency-symbol" aria-hidden="true">₹</span><input id="edit-exp-amount" type="text" inputmode="decimal" placeholder="0" value={editExpAmount} oninput={(e) => (editExpAmount = formatAmountInput(e.currentTarget.value))} class="money" /></div></div>
+				<div class="field"><label for="edit-exp-amount">Amount</label><div class="amount-row"><span class="currency-symbol" aria-hidden="true">₹</span><input id="edit-exp-amount" type="text" inputmode="decimal" placeholder="0" value={editExpAmount} oninput={(e) => (editExpAmount = formatAmountField(e.currentTarget))} class="money" /></div></div>
 				<div class="field"><label for="edit-exp-category">Category</label><select id="edit-exp-category" bind:value={editExpCategory}><option value="">Uncategorized</option>{#each data.categories.filter((c) => !c.is_system && c.kind === 'expense') as cat (cat.id)}<option value={cat.id}>{cat.name}</option>{/each}</select></div>
 				<div class="field"><span class="field-label">Frequency</span><div class="freq-pills" role="radiogroup" aria-label="Frequency">{#each FREQUENCIES as f (f.value)}<button type="button" class="freq-pill" class:selected={editExpFrequency === f.value} onclick={() => (editExpFrequency = f.value)} aria-pressed={editExpFrequency === f.value}>{f.label}</button>{/each}</div></div>
 				<div class="field"><label for="edit-exp-next-due">Next due date</label><input id="edit-exp-next-due" type="date" bind:value={editExpNextDue} /><p class="field-hint">When the next transaction should post</p></div>

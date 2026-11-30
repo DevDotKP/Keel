@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
 	import Spinner from '$lib/components/Spinner.svelte';
-	import { formatAmountInput } from '$lib/utils/money';
+	import { formatAmountField } from '$lib/utils/money';
 	import type { PageData, ActionData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -68,7 +68,7 @@
 					inputmode="decimal"
 					placeholder="0"
 					value={balance}
-					oninput={(e) => (balance = formatAmountInput(e.currentTarget.value))}
+					oninput={(e) => (balance = formatAmountField(e.currentTarget))}
 					class="amount-input money"
 					autocomplete="off"
 				/>

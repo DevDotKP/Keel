@@ -5,7 +5,7 @@
 	import Spinner from '$lib/components/Spinner.svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import { invalidateAll } from '$app/navigation';
-	import { formatPaiseLedger, parseToPaise, formatAmountInput, amountInWordsIndian } from '$lib/utils/money';
+	import { formatPaiseLedger, parseToPaise, formatAmountInput, amountInWordsIndian, formatAmountField } from '$lib/utils/money';
 	import type { PageData } from './$types';
 	import type { Category, CategoryBucket, CategoryKind } from '$lib/types';
 
@@ -267,7 +267,7 @@
 						class="budget-field money"
 						placeholder="0 — no limit"
 						value={budgetInput}
-						oninput={(e) => (budgetInput = formatAmountInput(e.currentTarget.value))}
+						oninput={(e) => (budgetInput = formatAmountField(e.currentTarget))}
 						aria-label="Overall cycle budget"
 					/>
 					<button type="button" class="save-budget-btn" onclick={saveCycleBudget} disabled={budgetSaving}>
@@ -338,7 +338,7 @@
 							<label for="cat-reserve">Daily reserve (optional)</label>
 							<div class="amount-row">
 								<span class="currency-symbol" aria-hidden="true">₹</span>
-								<input id="cat-reserve" type="text" inputmode="decimal" placeholder="0" value={newReserve} oninput={(e) => (newReserve = formatAmountInput(e.currentTarget.value))} class="money" />
+								<input id="cat-reserve" type="text" inputmode="decimal" placeholder="0" value={newReserve} oninput={(e) => (newReserve = formatAmountField(e.currentTarget))} class="money" />
 								<span class="per-day">/ day</span>
 							</div>
 						</div>
@@ -348,7 +348,7 @@
 						<label for="cat-budget">Budget for the cycle (optional)</label>
 						<div class="amount-row">
 							<span class="currency-symbol" aria-hidden="true">₹</span>
-							<input id="cat-budget" type="text" inputmode="decimal" placeholder="0" value={newBudget} oninput={(e) => (newBudget = formatAmountInput(e.currentTarget.value))} class="money" />
+							<input id="cat-budget" type="text" inputmode="decimal" placeholder="0" value={newBudget} oninput={(e) => (newBudget = formatAmountField(e.currentTarget))} class="money" />
 						</div>
 					</div>
 
@@ -486,7 +486,7 @@
 							class="reserve-input money"
 							placeholder="₹/day"
 							value={cat.daily_reserve_paise ? formatAmountInput((cat.daily_reserve_paise / 100).toString()) : ''}
-							oninput={(e) => { e.currentTarget.value = formatAmountInput(e.currentTarget.value); }}
+							oninput={(e) => { formatAmountField(e.currentTarget); }}
 							onchange={(e) => setReserve(cat, e.currentTarget.value)}
 							disabled={busyId === cat.id}
 							aria-label="Daily reserve for {cat.name}"
@@ -499,7 +499,7 @@
 						class="budget-input money"
 						placeholder="₹ budget"
 						value={cat.budget_paise ? formatAmountInput((cat.budget_paise / 100).toString()) : ''}
-						oninput={(e) => { e.currentTarget.value = formatAmountInput(e.currentTarget.value); }}
+						oninput={(e) => { formatAmountField(e.currentTarget); }}
 						onchange={(e) => setBudget(cat, e.currentTarget.value)}
 						disabled={busyId === cat.id}
 						aria-label="Budget for {cat.name}"

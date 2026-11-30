@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { ArrowLeft, Trash2, ChevronRight, ChevronDown } from 'lucide-svelte';
 	import { invalidateAll } from '$app/navigation';
-	import { formatPaise, formatPaiseLedger, parseToPaise, formatAmountInput } from '$lib/utils/money';
+	import { formatPaise, formatPaiseLedger, parseToPaise, formatAmountInput, formatAmountField } from '$lib/utils/money';
 	import { formatDisplayDate } from '$lib/utils/date';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
@@ -186,7 +186,7 @@
 							inputmode="decimal"
 							placeholder="0"
 							value={fValue}
-							oninput={(e) => (fValue = formatAmountInput(e.currentTarget.value))}
+							oninput={(e) => (fValue = formatAmountField(e.currentTarget))}
 							class="money"
 							required
 						/>
