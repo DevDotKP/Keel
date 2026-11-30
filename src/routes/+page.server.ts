@@ -4,7 +4,7 @@ import { getDb, getReadDb } from '$lib/server/db';
 import { getAccountSummary, getRunway, listRecentClosedPeriods } from '$lib/server/queries/periods';
 import { listTransactions } from '$lib/server/queries/transactions';
 import { listCategories } from '$lib/server/queries/categories';
-import { getDefaultAccount } from '$lib/server/queries/accounts';
+import { getDefaultAccount, ACTIVE_ACCOUNT_SQL } from '$lib/server/queries/accounts';
 import { syncAllRecurring } from '$lib/server/queries/sync-recurring';
 import { migrateAnchorKindToFrequency } from '$lib/server/queries/recurring-income';
 import type { HarbourCadence } from '$lib/types';
@@ -20,11 +20,7 @@ export const load: PageServerLoad = async ({ platform, locals, setHeaders }) => 
 	const [accountRes, settingsRes, membersRes] = await rdb.batch<
 		{ id: string; balance_paise: number } | { harbour_cadence: HarbourCadence; harbour_day: string; onboarded: number } | { id: string; email: string }
 	>([
-		rdb
-			.prepare(
-				'SELECT * FROM accounts WHERE household_id = ? AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 1'
-			)
-			.bind(hid),
+		rdb.prepare(ACTIVE_ACCOUNT_SQL).bind(hid),
 		rdb
 			// Household owner's settings: cadence/harbour day must be shared so every
 			// member sees the same period and the same safe-to-spend on one account.

@@ -61,7 +61,7 @@ export async function createDemoSession(db: D1Database, event: RequestEvent): Pr
  */
 export async function seedDemoData(db: D1Database, userId: string): Promise<void> {
 	const account = await db
-		.prepare('SELECT id FROM accounts WHERE user_id = ? AND deleted_at IS NULL LIMIT 1')
+		.prepare('SELECT id FROM accounts WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL LIMIT 1')
 		.bind(userId)
 		.first<{ id: string }>();
 	if (!account) return;

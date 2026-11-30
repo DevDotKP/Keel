@@ -2,6 +2,7 @@ import type { PageServerLoad, Actions } from './$types';
 import { redirect, fail } from '@sveltejs/kit';
 import { getDb, getReadDb } from '$lib/server/db';
 import { parseToPaise } from '$lib/utils/money';
+import { getDefaultAccount } from '$lib/server/queries/accounts';
 import type { Settings } from '$lib/types';
 
 export const load: PageServerLoad = async ({ platform, locals }) => {
@@ -67,12 +68,7 @@ export const actions: Actions = {
 			.run();
 
 		if (balancePaise !== null) {
-			const acct = await db
-				.prepare(
-					'SELECT id FROM accounts WHERE household_id = ? AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 1'
-				)
-				.bind(hid)
-				.first<{ id: string }>();
+			const acct = await getDefaultAccount(db, hid);
 			if (acct) {
 				// Seed the account balance and, if a period is already open, its opening
 				// balance, so "safe to spend" is real immediately. A brand-new user has no

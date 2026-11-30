@@ -1,4 +1,5 @@
 import type { Account, HarbourCadence } from '$lib/types';
+import { ACTIVE_ACCOUNT_SQL } from '$lib/server/queries/accounts';
 
 /** Resolve account + cadence + harbour_day in one batch. Pass rdb to serve from the nearest replica. */
 export async function resolveAccountAndCadence(
@@ -10,11 +11,7 @@ export async function resolveAccountAndCadence(
 	const [accountRes, settingsRes] = await db.batch<
 		Account | { harbour_cadence: HarbourCadence; harbour_day: string }
 	>([
-		db
-			.prepare(
-				'SELECT * FROM accounts WHERE household_id = ? AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 1'
-			)
-			.bind(hid),
+		db.prepare(ACTIVE_ACCOUNT_SQL).bind(hid),
 		// Cadence/harbour day define the shared account's period, so they must be the
 		// HOUSEHOLD's (owner's user_id = household_id), not the viewing member's. Else
 		// two members with different cadences see different period windows, and so

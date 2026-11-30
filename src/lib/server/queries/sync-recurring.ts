@@ -1,4 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import { getDefaultAccount } from './accounts';
 
 /**
  * Build a UTC ISO string from a next-due Date and an optional IST time (HH:MM).
@@ -98,6 +99,7 @@ export async function syncRecurringIncome(db: D1Database, household_id: string):
 			next_due_at: string;
 			occurrence_limit: number | null;
 			due_time: string | null;
+			skipped_occurrences: number;
 		}>();
 
 	if (!dueItems.results) return 0;
@@ -111,7 +113,8 @@ export async function syncRecurringIncome(db: D1Database, household_id: string):
 				.prepare(`SELECT COUNT(*) as cnt FROM transactions WHERE recurring_source = ?`)
 				.bind(`income:${item.id}`)
 				.first<{ cnt: number}>();
-			if ((countRow?.cnt ?? 0) >= item.occurrence_limit) continue;
+			// Occurrences a fresh start skipped still count toward the limit.
+			if ((countRow?.cnt ?? 0) + (item.skipped_occurrences ?? 0) >= item.occurrence_limit) continue;
 		}
 
 		// Get the default income category if not set
@@ -127,10 +130,7 @@ export async function syncRecurringIncome(db: D1Database, household_id: string):
 		if (!categoryId) continue;
 
 		// Get the current account (assume first account for the household)
-		const accountRow = await db
-			.prepare(`SELECT id FROM accounts WHERE household_id = ? AND deleted_at IS NULL LIMIT 1`)
-			.bind(household_id)
-			.first<{ id: string }>();
+		const accountRow = await getDefaultAccount(db, household_id);
 
 		if (!accountRow) continue;
 
@@ -192,6 +192,7 @@ export async function syncRecurringExpenses(db: D1Database, household_id: string
 			next_due_at: string;
 			occurrence_limit: number | null;
 			due_time: string | null;
+			skipped_occurrences: number;
 		}>();
 
 	if (!dueItems.results) return 0;
@@ -205,11 +206,12 @@ export async function syncRecurringExpenses(db: D1Database, household_id: string
 				.prepare(`SELECT COUNT(*) as cnt FROM transactions WHERE recurring_source = ?`)
 				.bind(`expense:${item.id}`)
 				.first<{ cnt: number }>();
-			if ((countRow?.cnt ?? 0) >= item.occurrence_limit) continue;
+			// Occurrences a fresh start skipped still count toward the limit.
+			if ((countRow?.cnt ?? 0) + (item.skipped_occurrences ?? 0) >= item.occurrence_limit) continue;
 		}
 
 		const accountRow = await db
-			.prepare(`SELECT id FROM accounts WHERE id = ? AND deleted_at IS NULL`)
+			.prepare(`SELECT id FROM accounts WHERE id = ? AND deleted_at IS NULL AND archived_at IS NULL`)
 			.bind(item.account_id)
 			.first<{ id: string }>();
 

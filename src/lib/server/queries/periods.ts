@@ -1,3 +1,4 @@
+import { istNow } from '$lib/time/ist';
 import type { ReconciliationPeriod, AccountSummary, HarbourCadence, RunwaySummary } from '$lib/types';
 
 // ── Date helpers (local, not UTC, so period boundaries match the user's day) ───
@@ -105,7 +106,7 @@ export async function getOrCreateCurrentPeriod(
 	cadence: HarbourCadence,
 	harbourDay = 'sunday'
 ): Promise<ReconciliationPeriod> {
-	const { start, end } = computePeriod(cadence, harbourDay, new Date());
+	const { start, end } = computePeriod(cadence, harbourDay, istNow());
 
 	// One round trip: insert-if-absent (opening pulled from the account inline),
 	// then read the row back. D1 batch runs these as a sequential transaction.
@@ -302,7 +303,7 @@ export async function getAccountSummary(
 	// Hot path: one read-only SELECT via the nearest replica. Cold path
 	// (first load of a new cycle): INSERT on the primary then re-read from it.
 	const readDb = readDbArg ?? db;
-	const { start, end } = computePeriod(cadence, harbourDay, new Date());
+	const { start, end } = computePeriod(cadence, harbourDay, istNow());
 	const to = nextDay(end);
 	const days_remaining = daysUntil(end);
 
@@ -341,7 +342,13 @@ export async function getAccountSummary(
 		      FROM transactions
 		      WHERE account_id = ?1 AND deleted_at IS NULL AND occurred_at >= ?2 AND occurred_at < ?3) AS expense,
 		   (SELECT balance_paise FROM accounts WHERE id = ?1) AS balance_paise,
-		   (SELECT COUNT(*) FROM reconciliation_periods WHERE account_id = ?1 AND harboured_at IS NOT NULL) AS harbour_visits,
+		   ((SELECT COUNT(*) FROM reconciliation_periods hp
+		       JOIN accounts ha ON ha.id = hp.account_id
+		       WHERE ha.household_id = (SELECT household_id FROM accounts WHERE id = ?1)
+		         AND ha.deleted_at IS NULL AND hp.harboured_at IS NOT NULL)
+		    + (SELECT COALESCE(SUM(archived_settle_count), 0) FROM fresh_starts
+		       WHERE household_id = (SELECT household_id FROM accounts WHERE id = ?1) AND purged_at IS NOT NULL)
+		   ) AS harbour_visits,
 		   (SELECT COUNT(*) FROM reconciliation_periods WHERE account_id = ?1 AND harboured_at IS NULL) AS open_periods,
 		   (SELECT COALESCE(SUM(daily_reserve_paise), 0) FROM categories
 		      WHERE household_id = (SELECT household_id FROM accounts WHERE id = ?1) AND deleted_at IS NULL) AS daily_reserve_paise,
@@ -409,9 +416,11 @@ export async function getAccountSummary(
 	const locked_reserve_paise = daily_reserve_paise * days_remaining;
 
 	// Budget-anchored safe-to-spend: each cycle starts fresh from the budget cap.
-	// Falls back to period income when no budget is set.
+	// With no budget set it starts from the cycle's opening balance plus income, so a
+	// confirmed balance counts (D-F1, interim DATA-01 fix; the full ledger is Q09).
 	const cycle_budget_paise = row.cycle_budget_paise ?? 0;
-	const effective_budget_paise = cycle_budget_paise > 0 ? cycle_budget_paise : period_income_paise;
+	const effective_budget_paise =
+		cycle_budget_paise > 0 ? cycle_budget_paise : period.opening_balance_paise + period_income_paise;
 	const safe_to_spend_paise = effective_budget_paise + period_expense_paise - locked_obligations_paise - locked_reserve_paise;
 
 	return {
@@ -455,7 +464,7 @@ export async function getRunway(
 	// Runway is based on money actually left now (a cushion: "if income stopped,
 	// this lasts X days"), not the stale start-of-period balance. Live balance =
 	// account balance (the period opening) + net of this period's transactions.
-	const { start, end } = computePeriod(cadence, harbourDay, new Date());
+	const { start, end } = computePeriod(cadence, harbourDay, istNow());
 	const to = nextDay(end);
 
 	const row = await db
@@ -557,7 +566,7 @@ export async function getRunway(
 
 /** Whole days from today (midnight) to an ISO date 'YYYY-MM-DD', floored at 0. */
 function daysUntil(isoDate: string): number {
-	const today = new Date();
+	const today = istNow();
 	today.setHours(0, 0, 0, 0);
 	const end = new Date(`${isoDate}T00:00:00`);
 	const diff = Math.round((end.getTime() - today.getTime()) / 86_400_000);

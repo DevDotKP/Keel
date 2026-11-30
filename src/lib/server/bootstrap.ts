@@ -68,7 +68,7 @@ export async function ensureUserSetup(
 
 	// Default account, created only if the user has none.
 	const account = await db
-		.prepare('SELECT id FROM accounts WHERE user_id = ? AND deleted_at IS NULL LIMIT 1')
+		.prepare('SELECT id FROM accounts WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL LIMIT 1')
 		.bind(userId)
 		.first<{ id: string }>();
 	if (!account) {

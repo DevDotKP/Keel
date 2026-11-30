@@ -2,6 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { z } from 'zod';
 import { getDb, getReadDb } from '$lib/server/db';
+import { getDefaultAccount } from '$lib/server/queries/accounts';
 import {
 	listRecurringExpenses,
 	createRecurringExpense
@@ -33,10 +34,7 @@ export const POST: RequestHandler = async ({ platform, locals, request }) => {
 
 	// Get the default account for the household
 	const rdb = getReadDb(platform);
-	const accountRow = await rdb
-		.prepare(`SELECT id FROM accounts WHERE household_id = ? AND deleted_at IS NULL LIMIT 1`)
-		.bind(hid)
-		.first<{ id: string }>();
+	const accountRow = await getDefaultAccount(rdb, hid);
 	if (!accountRow) throw error(400, 'No account found for this household');
 
 	const created = await createRecurringExpense(getDb(platform), {

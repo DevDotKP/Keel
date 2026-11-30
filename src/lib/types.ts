@@ -115,6 +115,8 @@ export interface Account {
 	created_at: string;
 	updated_at: string;
 	deleted_at: string | null;
+	archived_at?: string | null; // set when a fresh start retires this ledger
+	cycle_start_date?: string | null; // IST date this ledger starts; null for original ledgers
 }
 
 export interface Category {
