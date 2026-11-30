@@ -1,6 +1,8 @@
 import type { PageServerLoad } from './$types';
 import { redirect } from '@sveltejs/kit';
 import { getDb, getReadDb } from '$lib/server/db';
+import { welcomeBackState } from '$lib/server/queries/fresh-start';
+import { formatShortDay } from '$lib/time/ist';
 import { getAccountSummary, getRunway, listRecentClosedPeriods } from '$lib/server/queries/periods';
 import { listTransactions } from '$lib/server/queries/transactions';
 import { listCategories } from '$lib/server/queries/categories';
@@ -9,12 +11,15 @@ import { syncAllRecurring } from '$lib/server/queries/sync-recurring';
 import { migrateAnchorKindToFrequency } from '$lib/server/queries/recurring-income';
 import type { HarbourCadence } from '$lib/types';
 
-export const load: PageServerLoad = async ({ platform, locals, setHeaders }) => {
+export const load: PageServerLoad = async ({ platform, locals, setHeaders, url }) => {
 	if (!locals.userId) redirect(302, '/auth');
 	setHeaders({ 'cache-control': 'private, no-cache' });
 	const db = getDb(platform);
-	const rdb = getReadDb(platform);
 	const hid = locals.householdId ?? locals.userId!;
+	const freshStartEnabled = platform?.env?.FRESH_START_ENABLED === 'true';
+	const freshId = freshStartEnabled ? url.searchParams.get('fresh') : null;
+	// Right after a fresh start the replica can still serve the old ledger, so this one load reads the primary.
+	const rdb = freshId ? db : getReadDb(platform);
 
 	// Read account + cadence + harbourDay + household members in one batch.
 	const [accountRes, settingsRes, membersRes] = await rdb.batch<
@@ -46,7 +51,10 @@ export const load: PageServerLoad = async ({ platform, locals, setHeaders }) => 
 		currentUserId: locals.userId,
 		memberEmails: {} as Record<string, string>,
 		memberNames: {} as Record<string, string>,
-		memberAvatars: {} as Record<string, string>
+		memberAvatars: {} as Record<string, string>,
+		cycleStartDate: null as string | null,
+		welcomeBack: false,
+		freshToast: null as { id: string; message: string } | null
 	};
 
 	const settingsRow = settingsRes.results?.[0] as
@@ -74,6 +82,15 @@ export const load: PageServerLoad = async ({ platform, locals, setHeaders }) => 
 		.then(() => syncAllRecurring(db, hid))
 		.catch(() => {});
 
+	const [welcomeBack, freshToast] = freshStartEnabled
+		? await Promise.all([
+				welcomeBackState(db, { householdId: hid, userId: locals.userId! })
+					.then((w) => w.show)
+					.catch(() => false),
+				freshId ? loadFreshToast(db, hid, freshId) : Promise.resolve(null)
+			])
+		: [false, null];
+
 	// Return promises — the page shell renders immediately while D1 responds.
 	return {
 		summary: getAccountSummary(db, account.id as string, cadence, harbourDay, rdb),
@@ -86,6 +103,21 @@ export const load: PageServerLoad = async ({ platform, locals, setHeaders }) => 
 		currentUserId: locals.userId,
 		memberEmails,
 		memberNames,
-		memberAvatars
+		memberAvatars,
+		cycleStartDate: (account.cycle_start_date as string | null) ?? null,
+		welcomeBack,
+		freshToast
 	};
 };
+
+/** The toast line after a reset: dates in IST, only for this household's own fresh start. */
+async function loadFreshToast(db: D1Database, householdId: string, id: string): Promise<{ id: string; message: string } | null> {
+	const row = await db
+		.prepare('SELECT start_date, undo_until FROM fresh_starts WHERE id = ? AND household_id = ? AND undone_at IS NULL AND purged_at IS NULL')
+		.bind(id, householdId)
+		.first<{ start_date: string; undo_until: string }>()
+		.catch(() => null);
+	if (!row) return null;
+	const undoDay = new Date(Date.parse(row.undo_until) + 330 * 60_000).toISOString().slice(0, 10);
+	return { id, message: `Fresh start from ${formatShortDay(row.start_date)}. Undo until ${formatShortDay(undoDay)}.` };
+}

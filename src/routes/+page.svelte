@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Plus, Trash2, Anchor, ChevronRight, ChevronDown, Repeat } from 'lucide-svelte';
-	import { invalidateAll } from '$app/navigation';
+	import { invalidateAll, goto, replaceState } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import AddTransactionSheet from '$lib/components/AddTransactionSheet.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
@@ -60,6 +60,39 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 		}
 	});
 
+	// Fresh start landing: the toast with an Undo link, then drop ?fresh from the URL so a reload stays quiet.
+	let toastShown = false;
+	$effect(() => {
+		const f = data.freshToast;
+		if (!f || toastShown) return;
+		toastShown = true;
+		toast.show({
+			message: f.message,
+			actionLabel: 'Undo',
+			onAction: () => void goto(`/settings/past-cycles/${f.id}`),
+			duration: 10_000
+		});
+		queueMicrotask(() => {
+			try {
+				replaceState('/', {});
+			} catch {
+				// Router not ready yet; the param stays, harmless.
+			}
+		});
+	});
+
+	let dismissingWelcome = $state(false);
+	async function pickUpWhereILeftOff() {
+		dismissingWelcome = true;
+		await fetch('/api/settings', {
+			method: 'PATCH',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ welcome_back_dismissed: true })
+		}).catch(() => null);
+		dismissingWelcome = false;
+		await invalidateAll();
+	}
+
 	let sheetOpen = $state(false);
 	let essentialsOpen = $state(false);
 	let editingTx = $state<Transaction | null>(null);
@@ -75,6 +108,14 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 		return `${formatDisplayDate(p.period_start)} to ${formatDisplayDate(p.period_end)}`;
 	}
 
+	// A plain server message (409 before_fresh_start) goes to the sheet as is.
+	async function failWith(res: Response, fallback: string): Promise<never> {
+		const body = (await res.json().catch(() => null)) as { code?: string; message?: string } | null;
+		const err = new Error(res.status === 409 && body?.code === 'before_fresh_start' && body.message ? body.message : fallback);
+		if (err.message !== fallback) err.name = 'UserMessage';
+		throw err;
+	}
+
 	async function handleSubmit(draft: Required<TransactionDraft>): Promise<void> {
 		if (editingTx) {
 			const res = await fetch(`/api/transactions/${editingTx.id}`, {
@@ -88,7 +129,7 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 					occurred_at: draft.occurred_at
 				})
 			});
-			if (!res.ok) throw new Error('Update failed');
+			if (!res.ok) return failWith(res, 'Update failed');
 			editingTx = null;
 			await invalidateAll();
 		} else {
@@ -110,7 +151,7 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(payload)
 			});
-			if (!res.ok) throw new Error('Save failed');
+			if (!res.ok) return failWith(res, 'Save failed');
 			await invalidateAll();
 		}
 	}
@@ -418,7 +459,19 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 
 		<!-- Settle: the Harbour action, right on the dashboard. Open loop, no guilt. -->
 		{#if transactions.length > 0 && summary}
-			{#if summary.open_periods > 1}
+			{#if data.welcomeBack}
+				<!-- Away for a month or more: one card, replaces the catch-up card below. -->
+				<section class="welcome-card" aria-label="Welcome back">
+					<p class="welcome-title">Welcome back.</p>
+					<p class="welcome-sub">Pick up where you left off, or start fresh?</p>
+					<div class="welcome-actions">
+						<a class="welcome-primary" href="/settings/fresh-start">Start fresh</a>
+						<button class="welcome-secondary" onclick={pickUpWhereILeftOff} disabled={dismissingWelcome}>
+							Pick up where I left off
+						</button>
+					</div>
+				</section>
+			{:else if summary.open_periods > 1}
 				<!-- Multiple unsettled cycles: the catch-up flow (with its one-tap
 				     fresh-start option) lives on the full page. -->
 				<a href="/harbour" class="harbour-nudge" aria-label="Catch up on {summary.open_periods} unsettled cycles">
@@ -578,6 +631,7 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 		{categories}
 		{editingTx}
 		{isShared}
+		minDate={data.cycleStartDate}
 		onclose={() => { sheetOpen = false; editingTx = null; }}
 		onsubmit={handleSubmit}
 	/>
@@ -925,6 +979,60 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 	}
 
 	/* ── Settle card (opens the settle popup) ──────────────────────────────────────── */
+	.welcome-card {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: var(--space-4) var(--space-5);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface);
+	}
+
+	.welcome-title {
+		font-weight: 600;
+		color: var(--color-text);
+	}
+
+	.welcome-sub {
+		font-size: 0.875rem;
+		color: var(--color-text-muted);
+	}
+
+	.welcome-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		margin-top: var(--space-2);
+	}
+
+	.welcome-primary,
+	.welcome-secondary {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: var(--tap-target);
+		padding: 0 var(--space-4);
+		border-radius: var(--radius-full);
+		font-family: inherit;
+		font-size: 0.9375rem;
+		font-weight: 600;
+		cursor: pointer;
+		text-decoration: none;
+	}
+
+	.welcome-primary {
+		background: var(--color-gold);
+		color: var(--color-ink);
+		border: 1px solid var(--color-gold);
+	}
+
+	.welcome-secondary {
+		background: transparent;
+		color: var(--color-text);
+		border: 1px solid var(--color-border);
+	}
+
 	.settle-card {
 		background: var(--color-surface);
 		border: 1px solid var(--color-border);

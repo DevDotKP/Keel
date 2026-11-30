@@ -3,6 +3,7 @@ import type { RequestHandler } from './$types';
 import { z } from 'zod';
 import { getDb } from '$lib/server/db';
 import { INDIAN_STATES } from '$lib/holidays';
+import { dismissWelcomeBack } from '$lib/server/queries/fresh-start';
 import type { Settings } from '$lib/types';
 
 const PatchSettingsSchema = z.object({
@@ -14,7 +15,9 @@ const PatchSettingsSchema = z.object({
 	show_portfolio: z.union([z.literal(0), z.literal(1)]).optional(),
 	budget_rollover: z.enum(['fresh', 'surplus', 'deficit']).optional(),
 	notify_harbour: z.union([z.literal(0), z.literal(1)]).optional(),
-	notify_partner: z.union([z.literal(0), z.literal(1)]).optional()
+	notify_partner: z.union([z.literal(0), z.literal(1)]).optional(),
+	// The client only says "dismissed"; the server sets the timestamp.
+	welcome_back_dismissed: z.literal(true).optional()
 });
 
 export const GET: RequestHandler = async ({ platform, locals }) => {
@@ -75,6 +78,13 @@ export const PATCH: RequestHandler = async ({ platform, locals, request }) => {
 	if (updates.notify_partner !== undefined) {
 		setClauses.push('notify_partner = ?');
 		bindings.push(updates.notify_partner);
+	}
+
+	if (updates.welcome_back_dismissed) {
+		await dismissWelcomeBack(db, locals.userId);
+		if (setClauses.length === 0) {
+			return json(await db.prepare('SELECT * FROM settings WHERE user_id = ? LIMIT 1').bind(locals.userId).first<Settings>());
+		}
 	}
 
 	if (setClauses.length === 0) {

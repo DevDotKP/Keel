@@ -2,6 +2,8 @@ import type { PageServerLoad } from './$types';
 import { redirect } from '@sveltejs/kit';
 import { getReadDb } from '$lib/server/db';
 import { getDefaultAccount } from '$lib/server/queries/accounts';
+import { isHouseholdAdmin } from '$lib/server/household-admin';
+import { listPastCycles } from '$lib/server/queries/fresh-start';
 import type { Settings, User, HouseholdMember, HouseholdInvite } from '$lib/types';
 
 export const load: PageServerLoad = async ({ platform, locals, setHeaders }) => {
@@ -28,7 +30,17 @@ export const load: PageServerLoad = async ({ platform, locals, setHeaders }) => 
 		getDefaultAccount(rdb, hid)
 	]);
 
+	// Fresh Start rows show only when the flag is on; reset is admin-only, the archive list is for any member.
+	const freshEnabled = platform?.env?.FRESH_START_ENABLED === 'true';
+	const [freshAdmin, pastCycleCount] = freshEnabled
+		? await Promise.all([
+				isHouseholdAdmin(rdb, locals.userId, hid).catch(() => false),
+				listPastCycles(rdb, hid).then((l) => l.length).catch(() => 0)
+			])
+		: [false, 0];
+
 	return {
+		freshStart: { enabled: freshEnabled, isAdmin: freshAdmin, pastCycles: pastCycleCount },
 		settings,
 		user,
 		household: householdRes ?? null,

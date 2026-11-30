@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Tags, CalendarClock, TrendingUp, Trash2, X, ChevronRight, Users } from 'lucide-svelte';
+	import { Tags, CalendarClock, RotateCcw, Archive, TrendingUp, Trash2, X, ChevronRight, Users } from 'lucide-svelte';
 	import MenuLink from '$lib/components/MenuLink.svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
 	import { invalidateAll } from '$app/navigation';
@@ -305,6 +305,16 @@
 		<MenuLink href="/settings/cycle" title="Money cycle" sub="Cadence, payday alignment, reminders">
 			{#snippet icon()}<CalendarClock size={20} />{/snippet}
 		</MenuLink>
+		{#if data.freshStart.enabled && data.freshStart.isAdmin}
+			<MenuLink href="/settings/fresh-start" title="Fresh start" sub="Begin a clean cycle. Your old entries move to an archive.">
+				{#snippet icon()}<RotateCcw size={20} />{/snippet}
+			</MenuLink>
+		{/if}
+		{#if data.freshStart.enabled && data.freshStart.pastCycles > 0}
+			<MenuLink href="/settings/past-cycles" title="Past cycles" sub="View, export or delete your archived entries">
+				{#snippet icon()}<Archive size={20} />{/snippet}
+			</MenuLink>
+		{/if}
 	</nav>
 
 	<!-- Currency -->

@@ -24,9 +24,10 @@
 		onsubmit: (draft: Required<TransactionDraft>) => Promise<void>;
 		editingTx?: Transaction | null;
 		isShared?: boolean; // household account: enables the duplicate-charge guard
+		minDate?: string | null; // YYYY-MM-DD: the active ledger's start after a fresh start
 	}
 
-	let { open, categories, onclose, onsubmit, editingTx = null, isShared = false }: Props = $props();
+	let { open, categories, onclose, onsubmit, editingTx = null, isShared = false, minDate = null }: Props = $props();
 
 	// Family duplicate-charge guard: a recent same-amount entry by another member.
 	let duplicate = $state<{ name: string; description: string; amount_paise: number; entered_at: string } | null>(null);
@@ -403,8 +404,9 @@
 			saved = true;
 			await new Promise((r) => setTimeout(r, reduce ? 0 : 550));
 			onclose();
-		} catch {
-			error = 'Could not save. Try again.';
+		} catch (e) {
+			// The server's own plain message (for example, a date before the fresh start) beats a generic one.
+			error = e instanceof Error && e.name === 'UserMessage' ? e.message : 'Could not save. Try again.';
 			submitting = false;
 		}
 	}
@@ -673,7 +675,7 @@
 				<!-- Date -->
 				<div class="field">
 					<label for="date">Date</label>
-					<input id="date" type="date" bind:value={occurredAt} />
+					<input id="date" type="date" min={minDate ?? undefined} bind:value={occurredAt} />
 				</div>
 			</div>
 
