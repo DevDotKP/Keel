@@ -121,6 +121,64 @@ test('fresh start: reset, balance, archive, export, undo, reset again, delete', 
 	await expect(page.getByTestId('past-empty')).toBeVisible();
 });
 
+test('fresh start offline: the button is disabled, and a queued entry reaches the server before the reset', async ({ page, context }) => {
+	await signUp(page, `freshoff+${Date.now()}@example.com`, 'fresh-pass-123');
+	await page.getByRole('button', { name: 'Skip for now' }).click();
+	await page.waitForURL((u) => u.pathname === '/');
+
+	await page.goto('/settings/fresh-start');
+	await page.getByRole('radio', { name: /^Today,/ }).check();
+	await page.getByRole('button', { name: 'Continue' }).click();
+	const confirm = page.getByRole('button', { name: 'Start fresh' });
+	await expect(confirm).toBeEnabled();
+
+	await context.setOffline(true);
+	await expect(confirm).toBeDisabled();
+	await expect(page.getByText('Fresh start needs a connection.')).toBeVisible();
+
+	// An entry typed while offline waits in the same IndexedDB queue the add sheet uses.
+	await page.evaluate(
+		() =>
+			new Promise<void>((resolve, reject) => {
+				const req = indexedDB.open('keel-offline', 1);
+				req.onupgradeneeded = () => req.result.createObjectStore('pending-transactions', { keyPath: 'id' });
+				req.onerror = () => reject(req.error);
+				req.onsuccess = () => {
+					const db = req.result;
+					const tx = db.transaction('pending-transactions', 'readwrite');
+					tx.objectStore('pending-transactions').put({
+						id: crypto.randomUUID(),
+						payload: { amount_paise: 4200, description: 'e2e queued offline', occurred_at: new Date().toISOString() },
+						queued_at: new Date().toISOString()
+					});
+					tx.oncomplete = () => {
+						db.close();
+						resolve();
+					};
+					tx.onerror = () => reject(tx.error);
+				};
+			})
+	);
+
+	const order: string[] = [];
+	page.on('request', (r) => {
+		if (r.method() !== 'POST') return;
+		const path = new URL(r.url()).pathname;
+		if (path === '/api/transactions' || path === '/api/fresh-start') order.push(path);
+	});
+	await context.setOffline(false);
+	await expect(confirm).toBeEnabled();
+	await confirm.click();
+	await expect(page.getByText('Your recurring items are ready.')).toBeVisible();
+
+	expect(order.indexOf('/api/transactions')).toBeGreaterThanOrEqual(0);
+	expect(order.indexOf('/api/transactions')).toBeLessThan(order.indexOf('/api/fresh-start'));
+	// Dated today, the entry is in the new cycle, not in the archive.
+	const list = (await (await page.request.get('/api/transactions')).json()) as Array<{ description: string }> | { transactions: Array<{ description: string }> };
+	const rows = Array.isArray(list) ? list : list.transactions;
+	expect(rows.map((r) => r.description)).toContain('e2e queued offline');
+});
+
 test.describe('small phone 360x640', () => {
 	test.use({ viewport: { width: 360, height: 640 } });
 
