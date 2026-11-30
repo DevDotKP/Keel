@@ -61,6 +61,14 @@ export const POST: RequestHandler = async (event) => {
 				    OR period_id IN (SELECT id FROM reconciliation_periods WHERE account_id IN ${ACC})`
 			).bind(hid, userId, hid, userId, hid, userId),
 			db.prepare(`DELETE FROM obligations WHERE ${OWNED('obligations')}`).bind(hid, userId),
+			// Fresh Start bookkeeping, keyed by household with no foreign keys.
+			db.prepare(
+				'DELETE FROM fresh_start_entries WHERE fresh_start_id IN (SELECT id FROM fresh_starts WHERE household_id = ?)'
+			).bind(hid),
+			db.prepare(
+				'DELETE FROM fresh_start_recurring WHERE fresh_start_id IN (SELECT id FROM fresh_starts WHERE household_id = ?)'
+			).bind(hid),
+			db.prepare('DELETE FROM fresh_starts WHERE household_id = ?').bind(hid),
 			db.prepare(`DELETE FROM transactions WHERE account_id IN ${ACC}`).bind(hid, userId),
 			db.prepare(`DELETE FROM reconciliation_periods WHERE account_id IN ${ACC}`).bind(hid, userId),
 			db.prepare(`DELETE FROM accounts WHERE ${OWNED('accounts')}`).bind(hid, userId),

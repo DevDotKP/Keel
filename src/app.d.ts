@@ -17,6 +17,8 @@ declare global {
 		VAPID_SUBJECT?: string;
 		// Shared secret for the scheduled Harbour-reminder endpoint (GitHub Action).
 		CRON_SECRET?: string;
+		// Ships dark: the Fresh Start API answers 404 and no entry point renders unless this is 'true'.
+		FRESH_START_ENABLED?: string;
 	}
 
 	namespace App {
