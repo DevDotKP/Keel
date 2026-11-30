@@ -4,6 +4,9 @@ ALTER TABLE accounts ADD COLUMN archived_at TEXT;        -- set when a fresh sta
 ALTER TABLE accounts ADD COLUMN cycle_start_date TEXT;   -- IST YYYY-MM-DD the ledger starts; NULL for original ledgers
 ALTER TABLE recurring_income   ADD COLUMN skipped_occurrences INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE recurring_expenses ADD COLUMN skipped_occurrences INTEGER NOT NULL DEFAULT 0;
+-- Payments a permanent delete of an archive removed; they still count toward the occurrence limit.
+ALTER TABLE recurring_income   ADD COLUMN purged_occurrences INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE recurring_expenses ADD COLUMN purged_occurrences INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE settings ADD COLUMN welcome_back_dismissed_at TEXT;
 
 CREATE TABLE IF NOT EXISTS fresh_starts (

@@ -874,6 +874,89 @@ describe('Fresh Start review fixes (F1F)', () => {
 	});
 });
 
+describe('Fresh Start review fixes (F1F2)', () => {
+	async function syncMonthly(from: Date, months: number) {
+		for (let i = 0; i < months; i++) {
+			const d = new Date(from.getTime());
+			d.setUTCMonth(d.getUTCMonth() + i);
+			at(d.toISOString());
+			await syncRecurringExpenses(d1, HH);
+		}
+	}
+	const liveNew = (rule: string) =>
+		count("SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ? AND deleted_at IS NULL", `expense:${rule}`);
+
+	it('C1: purging the archive does not give a limited rule its payments back', async () => {
+		at('2026-11-15T04:30:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30');
+		const rule = addRule('expense', { name: 'EMI', next: '2026-08-05', limit: 12 });
+		for (let i = 0; i < 6; i++) addTx(ids.acc, ids.rent, -100000, `2026-0${2 + i}-05T00:00:00+05:30`, { source: `expense:${rule}` });
+		await reset(uuid(1), '2026-11-01');
+		await purgeArchive(d1, { householdId: HH, freshStartId: uuid(1) });
+		await syncMonthly(new Date('2026-12-06T04:30:00Z'), 14);
+		const row = one<{ skipped_occurrences: number; purged_occurrences: number }>(
+			'SELECT skipped_occurrences, purged_occurrences FROM recurring_expenses WHERE id = ?', rule);
+		expect(row.purged_occurrences).toBe(6);
+		expect(liveNew(rule) + row.skipped_occurrences + row.purged_occurrences).toBe(12);
+		expect(liveNew(rule)).toBe(3);
+	});
+
+	it('C1: reset, reset, purge the first archive, undo the second: the limit still holds', async () => {
+		at('2026-11-15T04:30:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30');
+		const rule = addRule('expense', { name: 'EMI', next: '2026-08-05', limit: 12 });
+		for (let i = 0; i < 6; i++) addTx(ids.acc, ids.rent, -100000, `2026-0${2 + i}-05T00:00:00+05:30`, { source: `expense:${rule}` });
+		await reset(uuid(1), '2026-11-01');
+		at('2026-11-20T10:00:00Z');
+		await reset(uuid(2), '2026-11-10');
+		await purgeArchive(d1, { householdId: HH, freshStartId: uuid(1) });
+		await undoFreshStart(d1, { householdId: HH, freshStartId: uuid(2) });
+		await syncMonthly(new Date('2026-12-06T04:30:00Z'), 14);
+		const row = one<{ skipped_occurrences: number; purged_occurrences: number }>(
+			'SELECT skipped_occurrences, purged_occurrences FROM recurring_expenses WHERE id = ?', rule);
+		expect(row.purged_occurrences).toBeGreaterThanOrEqual(6);
+		expect(count('SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ? AND deleted_at IS NULL', `expense:${rule}`) + row.skipped_occurrences + row.purged_occurrences).toBeLessThanOrEqual(12);
+	});
+
+	it('S6: a bill paid after the start date can be un-marked in the new cycle, and the entry goes with it', async () => {
+		at('2026-11-20T10:00:00Z');
+		const ids = seed();
+		const old = addPeriod(ids.acc, '2026-11-01', '2026-11-30', 0);
+		raw.prepare("INSERT INTO obligations (id, user_id, household_id, name, amount_paise) VALUES ('ob-rent', ?, ?, 'Rent', 1500000)").run(U, HH);
+		const paid = addTx(ids.acc, ids.rent, -1500000, '2026-11-05T12:00:00+05:30', { period: old });
+		raw.prepare("INSERT INTO obligation_settlements (obligation_id, period_id, transaction_id) VALUES ('ob-rent', ?, ?)").run(old, paid);
+		await reset(uuid(1), '2026-11-01');
+		const fresh = (await activeAccount())!;
+		const row = one<{ transaction_id: string | null }>(
+			`SELECT s.transaction_id FROM obligation_settlements s JOIN reconciliation_periods p ON p.id = s.period_id WHERE p.account_id = ?`, fresh.id);
+		expect(row.transaction_id).toBe(paid);
+	});
+
+	it('S7: after "Settle only this cycle" an older open cycle does not switch the confirmed opening off', async () => {
+		at('2026-12-10T10:00:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-10-01', '2026-10-31', 500000);
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30', 1000000, true);
+		addPeriod(ids.acc, '2026-12-01', '2026-12-31', 1000000);
+		expect((await summaryOf(ids.acc)).safe_to_spend_paise).toBe(1000000);
+	});
+
+	it('N5: a paused limited rule keeps its remaining payments after a reset', async () => {
+		at('2026-11-15T04:30:00Z');
+		const ids = seed();
+		addPeriod(ids.acc, '2026-11-01', '2026-11-30');
+		const rule = addRule('expense', { name: 'EMI', next: '2026-09-05', limit: 12 });
+		for (let i = 0; i < 6; i++) addTx(ids.acc, ids.rent, -100000, `2026-0${3 + i}-05T00:00:00+05:30`, { source: `expense:${rule}` });
+		raw.prepare('UPDATE recurring_expenses SET is_active = 0 WHERE id = ?').run(rule);
+		await reset(uuid(1), '2026-11-01');
+		raw.prepare('UPDATE recurring_expenses SET is_active = 1 WHERE id = ?').run(rule);
+		await syncMonthly(new Date('2026-12-06T04:30:00Z'), 14);
+		expect(count('SELECT COUNT(*) AS n FROM transactions WHERE recurring_source = ? AND deleted_at IS NULL', `expense:${rule}`)).toBe(12);
+	});
+});
+
 describe('Fresh Start rollback scripts', () => {
 	const runScript = (file: string, stamp?: string) => {
 		let sql = readFileSync(file, 'utf8');

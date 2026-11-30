@@ -124,6 +124,7 @@ interface RecurringRow extends ScheduleRule {
 	category_id: string | null;
 	last_posted_at: string | null;
 	skipped_occurrences: number;
+	purged_occurrences: number;
 	is_active: number;
 }
 
@@ -270,14 +271,15 @@ export async function resetLedger(
 			.bind(`${kind}:${rule.id}`)
 			.first<{ n: number }>();
 		// Occurrences an earlier fresh start skipped count toward the limit too.
-		const postedCount = (posted?.n ?? 0) + (rule.skipped_occurrences ?? 0);
+		const postedCount = (posted?.n ?? 0) + (rule.skipped_occurrences ?? 0) + (rule.purged_occurrences ?? 0);
 		// A paused rule only skips: a start after now turns every occurrence up to now into a skip.
 		const plan = planFreshStart(rule, paused ? nowMs + 1 : startMs, nowMs, postedCount);
 		if (plan.skipped === 0 && plan.toPost.length === 0) continue;
 		planned.push({
 			kind,
 			rule,
-			skipped: plan.skipped,
+			// A paused rule moves its schedule but uses up no payments (a moratorium ends on time).
+			skipped: paused ? 0 : plan.skipped,
 			posts: plan.toPost.map((p) => ({
 				id: crypto.randomUUID(),
 				date: p.date,
@@ -359,13 +361,14 @@ export async function resetLedger(
 			cadence
 		)
 	);
-	// 6b. Bills already paid this cycle stay paid. transaction_id stays NULL so a later purge of the archive does not unlock them.
+	// 6b. Bills already paid this cycle stay paid. transaction_id is kept only when that entry moved to the new ledger; otherwise NULL so a later purge of the archive does not unlock them.
 	writes.push(
 		g(
 			`INSERT OR IGNORE INTO obligation_settlements (obligation_id, period_id, transaction_id, settled_at)
 			 SELECT s.obligation_id,
 			   (SELECT id FROM reconciliation_periods WHERE account_id = ?2 AND period_start = ?3),
-			   NULL, s.settled_at
+			   CASE WHEN s.transaction_id IN (SELECT transaction_id FROM fresh_start_entries WHERE fresh_start_id = ?1 AND role = 'moved')
+			        THEN s.transaction_id END, s.settled_at
 			 FROM obligation_settlements s JOIN reconciliation_periods op ON op.id = s.period_id
 			 WHERE op.account_id = ?4 AND op.period_start = ?3 AND ${GUARD}`,
 			cycle.start,
@@ -755,6 +758,18 @@ export async function purgeArchive(
 			     OR transaction_id IN (SELECT id FROM transactions WHERE account_id = ?3)) AND ${LIVE}`,
 			old
 		),
+		...(['income', 'expense'] as const).map((kind) => {
+			const tbl = kind === 'income' ? 'recurring_income' : 'recurring_expenses';
+			return w(
+				`UPDATE ${tbl} SET purged_occurrences = purged_occurrences + (
+				   SELECT COUNT(*) FROM transactions t
+				   WHERE t.account_id = ?3 AND t.recurring_source = '${kind}:' || ${tbl}.id
+				     AND t.id NOT IN (SELECT e.transaction_id FROM fresh_start_entries e JOIN fresh_starts f ON f.id = e.fresh_start_id
+				                      WHERE e.role = 'generated' AND f.undone_at IS NOT NULL))
+				 WHERE household_id = ?2 AND ${LIVE}`,
+				old
+			);
+		}),
 		w(`DELETE FROM transactions WHERE account_id = ?3 AND ${LIVE}`, old),
 		w(`DELETE FROM reconciliation_periods WHERE account_id = ?3 AND ${LIVE}`, old),
 		w(`DELETE FROM fresh_start_entries WHERE fresh_start_id = ?1 AND ${LIVE}`),

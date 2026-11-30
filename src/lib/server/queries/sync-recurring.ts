@@ -105,6 +105,7 @@ export async function syncRecurringIncome(db: D1Database, household_id: string):
 			occurrence_limit: number | null;
 			due_time: string | null;
 			skipped_occurrences: number;
+			purged_occurrences: number;
 		}>();
 
 	if (!dueItems.results) return 0;
@@ -119,7 +120,7 @@ export async function syncRecurringIncome(db: D1Database, household_id: string):
 				.bind(`income:${item.id}`)
 				.first<{ cnt: number}>();
 			// Occurrences a fresh start skipped still count toward the limit.
-			if ((countRow?.cnt ?? 0) + (item.skipped_occurrences ?? 0) >= item.occurrence_limit) continue;
+			if ((countRow?.cnt ?? 0) + (item.skipped_occurrences ?? 0) + (item.purged_occurrences ?? 0) >= item.occurrence_limit) continue;
 		}
 
 		// Get the default income category if not set
@@ -198,6 +199,7 @@ export async function syncRecurringExpenses(db: D1Database, household_id: string
 			occurrence_limit: number | null;
 			due_time: string | null;
 			skipped_occurrences: number;
+			purged_occurrences: number;
 		}>();
 
 	if (!dueItems.results) return 0;
@@ -212,7 +214,7 @@ export async function syncRecurringExpenses(db: D1Database, household_id: string
 				.bind(`expense:${item.id}`)
 				.first<{ cnt: number }>();
 			// Occurrences a fresh start skipped still count toward the limit.
-			if ((countRow?.cnt ?? 0) + (item.skipped_occurrences ?? 0) >= item.occurrence_limit) continue;
+			if ((countRow?.cnt ?? 0) + (item.skipped_occurrences ?? 0) + (item.purged_occurrences ?? 0) >= item.occurrence_limit) continue;
 		}
 
 		const accountRow = await db

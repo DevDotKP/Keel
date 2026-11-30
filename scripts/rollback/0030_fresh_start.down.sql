@@ -7,6 +7,8 @@ DROP TABLE IF EXISTS fresh_start_entries;
 DROP INDEX IF EXISTS idx_fresh_starts_household;
 DROP TABLE IF EXISTS fresh_starts;
 ALTER TABLE settings DROP COLUMN welcome_back_dismissed_at;
+ALTER TABLE recurring_expenses DROP COLUMN purged_occurrences;
+ALTER TABLE recurring_income DROP COLUMN purged_occurrences;
 ALTER TABLE recurring_expenses DROP COLUMN skipped_occurrences;
 ALTER TABLE recurring_income DROP COLUMN skipped_occurrences;
 ALTER TABLE accounts DROP COLUMN cycle_start_date;
