@@ -316,7 +316,7 @@ export async function getAccountSummary(
 		open_periods: number;
 		daily_reserve_paise: number;
 		locked_obligations_paise: number;
-		unsettled_before: number;
+		prev_unsettled: number | null;
 		cycle_budget_paise: number;
 	};
 
@@ -356,8 +356,9 @@ export async function getAccountSummary(
 		   (SELECT COALESCE(SUM(o.amount_paise), 0) FROM obligations o
 		      WHERE o.household_id = (SELECT household_id FROM accounts WHERE id = ?1) AND o.is_active = 1 AND o.deleted_at IS NULL
 		        AND NOT EXISTS (SELECT 1 FROM obligation_settlements s WHERE s.obligation_id = o.id AND s.period_id = rp.id)) AS locked_obligations_paise,
-		   (SELECT COUNT(*) FROM reconciliation_periods up
-		      WHERE up.account_id = ?1 AND up.period_start < rp.period_start AND up.harboured_at IS NULL) AS unsettled_before,
+		   (SELECT pp.harboured_at IS NULL FROM reconciliation_periods pp
+		      WHERE pp.account_id = ?1 AND pp.period_start < rp.period_start
+		      ORDER BY pp.period_start DESC LIMIT 1) AS prev_unsettled,
 		   (SELECT COALESCE(cycle_budget_paise, 0) FROM settings
 		      WHERE user_id = (SELECT household_id FROM accounts WHERE id = ?1)) AS cycle_budget_paise
 		 FROM reconciliation_periods rp
@@ -421,13 +422,13 @@ export async function getAccountSummary(
 	// Budget-anchored safe-to-spend: each cycle starts fresh from the budget cap.
 	// With no budget set it starts from the cycle's opening balance plus income, so a
 	// confirmed balance counts (D-F1, interim DATA-01 fix; the full ledger is Q09). The opening
-	// counts only when no earlier cycle is still unsettled: a cycle that opened without a
+	// counts only when the latest earlier cycle is settled (or none exists): a cycle that opened without a
 	// Settle copied the stale account balance, which would overstate the hero.
 	const cycle_budget_paise = row.cycle_budget_paise ?? 0;
 	const effective_budget_paise =
 		cycle_budget_paise > 0
 			? cycle_budget_paise
-			: (row.unsettled_before ? 0 : period.opening_balance_paise) + period_income_paise;
+			: (row.prev_unsettled ? 0 : period.opening_balance_paise) + period_income_paise;
 	const safe_to_spend_paise = effective_budget_paise + period_expense_paise - locked_obligations_paise - locked_reserve_paise;
 
 	return {
