@@ -224,14 +224,17 @@ describe('resolveGoogleUser', () => {
 		expect(r).toMatchObject({ kind: 'ok', userId: 'u1', linked: true });
 	});
 
-	it('old magic-link account: links, keeps sessions', async () => {
+	it('old password-less account: links, revokes its recovery code and every session (AUTH-01)', async () => {
 		const { d1, raw } = makeDb();
-		raw.prepare("INSERT INTO users (id, email) VALUES ('u1', 'asha@example.com')").run();
+		raw.prepare("INSERT INTO users (id, email, recovery_code_hash) VALUES ('u1', 'asha@example.com', 'planted')").run();
 		raw.prepare("INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ('u1', 'h', '2099-01-01')").run();
 		const r = await resolveGoogleUser(d1, claims());
 		expect(r).toMatchObject({ kind: 'ok', userId: 'u1', linked: true });
-		expect(raw.prepare("SELECT google_sub FROM users WHERE id='u1'").get()).toEqual({ google_sub: 'g-123' });
-		expect(raw.prepare('SELECT COUNT(1) n FROM sessions').get()).toEqual({ n: 1 });
+		expect(raw.prepare("SELECT google_sub, recovery_code_hash FROM users WHERE id='u1'").get()).toEqual({
+			google_sub: 'g-123',
+			recovery_code_hash: null
+		});
+		expect(raw.prepare('SELECT COUNT(1) n FROM sessions').get()).toEqual({ n: 0 });
 	});
 
 	it('password account is never auto-linked: nothing changes, owner keeps password and sessions', async () => {
