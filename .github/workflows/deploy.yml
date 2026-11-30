@@ -49,10 +49,20 @@ jobs:
         run: npm run build
 
       # Login and the app spine must pass on the built app before any deploy.
+      # No Cloudflare token here, so the remote-only AI binding is removed for
+      # the test server and restored in the next step.
       - name: End-to-end tests (login and smoke)
         run: |
+          node e2e/strip-ai-binding.mjs
+          npx wrangler types
           npx playwright install --with-deps chromium
           npx playwright test
+
+      - name: Restore wrangler config and rebuild for deploy
+        run: |
+          git checkout -- wrangler.jsonc worker-configuration.d.ts
+          git diff --exit-code
+          npm run build
 
       - name: Apply D1 migrations (remote)
         run: npx wrangler d1 migrations apply keel-prod --remote
