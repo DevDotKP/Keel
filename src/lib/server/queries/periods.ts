@@ -162,6 +162,13 @@ export async function listRecentClosedPeriods(
 	return results ?? [];
 }
 
+/** Settling a past cycle again would rewind the balance to an old figure. */
+export class PastCycleSettledError extends Error {
+	constructor() {
+		super('harbourPeriod: a newer cycle exists; settle that one instead');
+	}
+}
+
 /**
  * Harbour (close) a period.
  *
@@ -170,6 +177,12 @@ export async function listRecentClosedPeriods(
  * Uncategorized adjustment so the total reconciles without hunting individual
  * missed entries. The period seals at the real balance, and the account balance
  * is set to it.
+ *
+ * Settling never fails on a repeat: the current cycle can be settled again
+ * (numbers drift, people settle mid-cycle and again at the end). The earlier
+ * adjustment is already in the estimate, so the new one covers only the new
+ * gap. The balance may be negative (an overdrawn account). Only a past cycle,
+ * with a newer one after it, is refused.
  */
 export async function harbourPeriod(
 	db: D1Database,
@@ -183,7 +196,13 @@ export async function harbourPeriod(
 		.bind(period_id, account_id)
 		.first<ReconciliationPeriod>();
 	if (!period) throw new Error('harbourPeriod: period not found');
-	if (period.harboured_at) throw new Error('harbourPeriod: period already harboured');
+	if (period.harboured_at) {
+		const newer = await db
+			.prepare('SELECT 1 FROM reconciliation_periods WHERE account_id = ? AND period_start > ? LIMIT 1')
+			.bind(account_id, period.period_start)
+			.first();
+		if (newer) throw new PastCycleSettledError();
+	}
 
 	const endExclusive = nextDay(period.period_end);
 
@@ -289,6 +308,7 @@ export async function getAccountSummary(
 
 	type SummaryRow = ReconciliationPeriod & {
 		income: number;
+		found: number;
 		expense: number;
 		balance_paise: number;
 		harbour_visits: number;
@@ -302,11 +322,21 @@ export async function getAccountSummary(
 	// write-commit latency D1 charges for a batch containing an INSERT. The period
 	// row already exists on every load except the first of a new cycle, so we only
 	// pay the write cost once per cycle (handled in the fallback below).
+	// A positive settle adjustment (the bank had more than Keel counted, e.g. a
+	// missing starting balance) is found money, not income: it moves the balance
+	// but must not inflate "Income this cycle" or safe-to-spend. Negative ones
+	// stay in expense: missed spending is still spending. Same predicate as the
+	// runway's exclusion. Renamed or re-categorised, it counts as a normal entry.
 	const summarySql = `SELECT
 		   rp.*,
 		   (SELECT COALESCE(SUM(CASE WHEN amount_paise > 0 THEN amount_paise ELSE 0 END), 0)
 		      FROM transactions
-		      WHERE account_id = ?1 AND deleted_at IS NULL AND occurred_at >= ?2 AND occurred_at < ?3) AS income,
+		      WHERE account_id = ?1 AND deleted_at IS NULL AND occurred_at >= ?2 AND occurred_at < ?3
+		        AND NOT (is_uncategorized_fallback = 1 AND description = 'Harbour adjustment')) AS income,
+		   (SELECT COALESCE(SUM(amount_paise), 0)
+		      FROM transactions
+		      WHERE account_id = ?1 AND deleted_at IS NULL AND occurred_at >= ?2 AND occurred_at < ?3
+		        AND amount_paise > 0 AND is_uncategorized_fallback = 1 AND description = 'Harbour adjustment') AS found,
 		   (SELECT COALESCE(SUM(CASE WHEN amount_paise < 0 THEN amount_paise ELSE 0 END), 0)
 		      FROM transactions
 		      WHERE account_id = ?1 AND deleted_at IS NULL AND occurred_at >= ?2 AND occurred_at < ?3) AS expense,
@@ -367,7 +397,7 @@ export async function getAccountSummary(
 		harboured_at: row.harboured_at
 	};
 
-	const remaining = period.opening_balance_paise + row.income + row.expense;
+	const remaining = period.opening_balance_paise + row.income + (row.found ?? 0) + row.expense;
 	const balance_paise = row.balance_paise ?? 0;
 	const harbour_visits = row.harbour_visits ?? 0;
 	const open_periods = row.open_periods ?? 0;
