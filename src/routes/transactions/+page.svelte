@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { goto, invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
-	import { Trash2, ChevronLeft, ChevronRight } from 'lucide-svelte';
+	import { Trash2, ChevronLeft, ChevronRight, Repeat } from 'lucide-svelte';
 	import AddTransactionSheet from '$lib/components/AddTransactionSheet.svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import { formatPaiseLedger } from '$lib/utils/money';
 	import { formatDisplayDate, formatIstTime } from '$lib/utils/date';
+	import { toast } from '$lib/stores/toast';
 	import type { PageData } from './$types';
 	import type { TransactionDraft, Transaction } from '$lib/types';
 
@@ -60,11 +61,14 @@
 		await invalidateAll();
 	}
 
-	async function handleDelete(id: string) {
+	async function handleDelete(id: string, repeats = false) {
 		busyId = id;
 		const res = await fetch(`/api/transactions/${id}`, { method: 'DELETE' });
 		busyId = null;
-		if (res.ok) await invalidateAll();
+		if (!res.ok) return;
+		// Deleting one salary entry does not stop the salary: say so.
+		if (repeats) toast.show({ message: 'Deleted this one. It still repeats.' });
+		await invalidateAll();
 	}
 </script>
 
@@ -128,6 +132,11 @@
 								{#if uncategorized}
 									<span class="uncat-dot" aria-hidden="true"></span>
 								{/if}
+								{#if tx.repeats}
+									<span class="ledger-repeats" title="Repeats automatically">
+										<Repeat size={12} aria-hidden="true" /><span class="sr-only">Repeats automatically</span>
+									</span>
+								{/if}
 								{#if tx.description}
 									<span class="ledger-cat">{cat?.name ?? 'Uncategorized'}</span>
 									<span class="meta-sep" aria-hidden="true">·</span>
@@ -159,7 +168,7 @@
 					</button>
 					<button
 						class="row-delete"
-						onclick={() => handleDelete(tx.id)}
+						onclick={() => handleDelete(tx.id, tx.repeats === 1)}
 						disabled={busyId === tx.id}
 						aria-label="Delete {tx.description || 'entry'}"
 					>
@@ -328,6 +337,7 @@
 	}
 
 	.ledger-cat { color: var(--color-text-muted); }
+	.ledger-repeats { display: inline-flex; flex: none; color: var(--color-text-muted); }
 	.meta-sep   { color: var(--color-text-subtle); }
 
 	/* Attribution on its own calm line, not crammed into the meta. */

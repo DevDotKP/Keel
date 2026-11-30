@@ -215,6 +215,8 @@ export interface Transaction {
 	source: TransactionSource;
 	is_uncategorized_fallback: 0 | 1;
 	deleted_at: string | null;
+	recurring_source?: string | null; // 'income:<id>' | 'expense:<id>' when a recurring item posted it
+	repeats?: 0 | 1; // list queries only: 1 while that recurring item still runs
 }
 
 export interface VoiceSample {

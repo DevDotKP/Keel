@@ -54,6 +54,22 @@ export function transactionFilters(opts: TransactionFilterOpts): {
 }
 
 /**
+ * repeats = 1 when a recurring item auto-posted the entry and is still running,
+ * so the entry itself can offer "Stop repeating". recurring_source is
+ * 'income:<id>' or 'expense:<id>'; the prefix picks the table. Primary-key
+ * lookups, and only for auto-posted rows (CASE short-circuits the rest).
+ */
+const REPEATS_SQL = `CASE
+	WHEN recurring_source LIKE 'income:%' THEN EXISTS (
+		SELECT 1 FROM recurring_income ri
+		WHERE ri.id = substr(transactions.recurring_source, 8) AND ri.deleted_at IS NULL AND ri.is_active = 1)
+	WHEN recurring_source LIKE 'expense:%' THEN EXISTS (
+		SELECT 1 FROM recurring_expenses re
+		WHERE re.id = substr(transactions.recurring_source, 9) AND re.deleted_at IS NULL AND re.is_active = 1)
+	ELSE 0
+END AS repeats`;
+
+/**
  * List transactions for an account, most recent first.
  * Scoped to the account_id (which is itself user-scoped). Excludes soft-deleted rows.
  * Optional occurred_at window: from (inclusive) and to (exclusive).
@@ -72,7 +88,7 @@ export async function listTransactions(
 	}
 ): Promise<Transaction[]> {
 	const { where, binds } = transactionFilters(opts);
-	let sql = `SELECT * FROM transactions WHERE ${where.join(' AND ')} ORDER BY occurred_at DESC, entered_at DESC`;
+	let sql = `SELECT *, ${REPEATS_SQL} FROM transactions WHERE ${where.join(' AND ')} ORDER BY occurred_at DESC, entered_at DESC`;
 	if (opts.limit != null) {
 		sql += ' LIMIT ?';
 		binds.push(opts.limit);
