@@ -1,11 +1,10 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { Anchor, LayoutDashboard, TrendingUp, Settings } from 'lucide-svelte';
+	import { LayoutDashboard, TrendingUp, Settings } from 'lucide-svelte';
 
 	const links = [
 		{ href: '/',         label: 'Dashboard', icon: LayoutDashboard },
 		{ href: '/insights', label: 'Insights',  icon: TrendingUp },
-		{ href: '/harbour',  label: 'Settle',    icon: Anchor },
 		{ href: '/settings', label: 'Settings',  icon: Settings }
 	] as const;
 </script>

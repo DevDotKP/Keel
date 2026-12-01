@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { Trash2, ArrowLeft, X, Archive, ArchiveRestore } from 'lucide-svelte';
+	import { ArrowLeft, X, ArchiveRestore, ChevronRight } from 'lucide-svelte';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+	import CategorySheet from '$lib/components/CategorySheet.svelte';
 	import { invalidateAll } from '$app/navigation';
-	import { formatPaiseLedger, parseToPaise, formatAmountInput, amountInWordsIndian, formatAmountField } from '$lib/utils/money';
+	import { formatPaise, formatPaiseLedger, parseToPaise, formatAmountInput, amountInWordsIndian, formatAmountField } from '$lib/utils/money';
 	import type { PageData } from './$types';
 	import type { Category, CategoryBucket, CategoryKind } from '$lib/types';
 
@@ -138,7 +139,7 @@
 		await invalidateAll();
 	}
 
-	async function patchCategory(id: string, body: Record<string, unknown>) {
+	async function patchCategory(id: string, body: Record<string, unknown>): Promise<boolean> {
 		busyId = id;
 		error = null;
 		const res = await fetch(`/api/categories/${id}`, {
@@ -148,24 +149,36 @@
 		});
 		busyId = null;
 		if (!res.ok) {
-			error = 'Could not save. Try again.';
-			return;
+			error = res.status === 409 ? 'That name is already used.' : 'Could not save. Try again.';
+			return false;
 		}
 		await invalidateAll();
+		return true;
 	}
 
-	function toggleBucket(cat: Category) {
-		patchCategory(cat.id, { bucket: cat.bucket === 'committed' ? 'flexible' : 'committed' });
+	// The edit sheet: one category open at a time, one Save for all its fields.
+	let editingId = $state<string | null>(null);
+	let editing = $derived(
+		editingId ? (data.tree.flatMap((t) => [t, ...t.children]).find((c) => c.id === editingId) ?? null) : null
+	);
+
+	async function saveEdit(id: string, body: Record<string, unknown>) {
+		if (await patchCategory(id, body)) editingId = null;
 	}
 
-	function setReserve(cat: Category, value: string) {
-		const paise = parseToPaise(value) ?? 0;
-		patchCategory(cat.id, { daily_reserve_paise: paise });
+	async function archiveEdit(id: string) {
+		if (await patchCategory(id, { archived: true })) editingId = null;
 	}
 
-	function setBudget(cat: Category, value: string) {
-		const paise = parseToPaise(value) ?? 0;
-		patchCategory(cat.id, { budget_paise: paise });
+	/** One plain line under the name: what kind it is, its limit, what it sets aside. */
+	function summary(cat: Category): string {
+		if (cat.kind === 'income') return 'Income';
+		const parts = [cat.bucket === 'committed' ? 'Fixed bill' : 'Everyday'];
+		parts.push(cat.budget_paise > 0 ? `${formatPaise(cat.budget_paise)} limit` : 'No limit');
+		if (cat.bucket === 'committed' && cat.daily_reserve_paise > 0) {
+			parts.push(`${formatPaise(cat.daily_reserve_paise)} set aside a day`);
+		}
+		return parts.join(' · ');
 	}
 
 	let activeTab = $state<'spending' | 'income'>('spending');
@@ -190,8 +203,10 @@
 		busyId = id;
 		const res = await fetch(`/api/categories/${id}`, { method: 'DELETE' });
 		busyId = null;
-		if (res.ok) await invalidateAll();
-		else error = 'Could not delete. Try again.';
+		if (res.ok) {
+			editingId = null;
+			await invalidateAll();
+		} else error = 'Could not delete. Try again.';
 	}
 </script>
 
@@ -324,18 +339,18 @@
 						<div class="bucket-toggle" role="radiogroup" aria-label="Category type">
 							<label class="bucket-option" class:active={newBucket === 'flexible'}>
 								<input type="radio" name="bucket" value="flexible" bind:group={newBucket} />
-								<span>Flexible</span>
+								<span>Everyday</span>
 							</label>
 							<label class="bucket-option" class:active={newBucket === 'committed'}>
 								<input type="radio" name="bucket" value="committed" bind:group={newBucket} />
-								<span>Committed</span>
+								<span>Fixed bill</span>
 							</label>
 						</div>
 					</div>
 
 					{#if newBucket === 'committed'}
 						<div class="field">
-							<label for="cat-reserve">Daily reserve (optional)</label>
+							<label for="cat-reserve">Set aside each day (optional)</label>
 							<div class="amount-row">
 								<span class="currency-symbol" aria-hidden="true">₹</span>
 								<input id="cat-reserve" type="text" inputmode="decimal" placeholder="0" value={newReserve} oninput={(e) => (newReserve = formatAmountField(e.currentTarget))} class="money" />
@@ -345,7 +360,7 @@
 					{/if}
 
 					<div class="field">
-						<label for="cat-budget">Budget for the cycle (optional)</label>
+						<label for="cat-budget">Limit for this cycle (optional)</label>
 						<div class="amount-row">
 							<span class="currency-symbol" aria-hidden="true">₹</span>
 							<input id="cat-budget" type="text" inputmode="decimal" placeholder="0" value={newBudget} oninput={(e) => (newBudget = formatAmountField(e.currentTarget))} class="money" />
@@ -448,6 +463,16 @@
 	{/if}
 </div>
 
+<CategorySheet
+	category={editing}
+	busy={busyId !== null}
+	error={error}
+	onclose={() => (editingId = null)}
+	onsave={saveEdit}
+	onarchive={archiveEdit}
+	ondelete={handleDelete}
+/>
+
 <ConfirmDialog
 	open={confirmState !== null}
 	title="Delete category?"
@@ -458,77 +483,29 @@
 />
 
 {#snippet categoryRow(cat: Category, isChild: boolean)}
-	{@const isExpense = cat.kind === 'expense'}
-	<div class="category-row" class:child={isChild}>
-		<span class="cat-name">{cat.name}</span>
-
-		{#if isExpense && cat.bucket === 'committed' && cat.daily_reserve_paise > 0}
-			<span class="reserve-tag">{formatPaiseLedger(cat.daily_reserve_paise)}/day</span>
-		{/if}
-
-		{#if !cat.is_system}
-			{#if isExpense}
-				<div class="cat-controls">
-					<button
-						class="bucket-chip"
-						class:committed={cat.bucket === 'committed'}
-						onclick={() => toggleBucket(cat)}
-						disabled={busyId === cat.id}
-						aria-label="Toggle type for {cat.name}, currently {cat.bucket}"
-					>
-						{cat.bucket}
-					</button>
-
-					{#if cat.bucket === 'committed'}
-						<input
-							type="text"
-							inputmode="decimal"
-							class="reserve-input money"
-							placeholder="₹/day"
-							value={cat.daily_reserve_paise ? formatAmountInput((cat.daily_reserve_paise / 100).toString()) : ''}
-							oninput={(e) => { formatAmountField(e.currentTarget); }}
-							onchange={(e) => setReserve(cat, e.currentTarget.value)}
-							disabled={busyId === cat.id}
-							aria-label="Daily reserve for {cat.name}"
-						/>
-					{/if}
-
-					<input
-						type="text"
-						inputmode="decimal"
-						class="budget-input money"
-						placeholder="₹ budget"
-						value={cat.budget_paise ? formatAmountInput((cat.budget_paise / 100).toString()) : ''}
-						oninput={(e) => { formatAmountField(e.currentTarget); }}
-						onchange={(e) => setBudget(cat, e.currentTarget.value)}
-						disabled={busyId === cat.id}
-						aria-label="Budget for {cat.name}"
-						title="Budget limit for this cycle"
-					/>
-				</div>
-			{/if}
-
-			<button
-				class="delete-btn"
-				onclick={() => patchCategory(cat.id, { archived: true })}
-				disabled={busyId === cat.id}
-				aria-label="Archive {cat.name}"
-				title="Archive: hide from pickers, keep history"
-			>
-				<Archive size={16} aria-hidden="true" />
-			</button>
-			<button
-				class="delete-btn"
-				onclick={() => handleDelete(cat.id)}
-				disabled={busyId === cat.id}
-				aria-label="Delete {cat.name}"
-			>
-				<Trash2 size={16} aria-hidden="true" />
-			</button>
-		{:else}
-			<span class="system-tag">system</span>
-		{/if}
-	</div>
+	{#if cat.is_system}
+		<div class="category-row system" class:child={isChild}>
+			<span class="cat-text">
+				<span class="cat-name">{cat.name}</span>
+				<span class="cat-sub">Built in. Holds anything you have not sorted yet.</span>
+			</span>
+		</div>
+	{:else}
+		<button
+			type="button"
+			class="category-row tappable"
+			class:child={isChild}
+			onclick={() => (editingId = cat.id)}
+			aria-label="Edit {cat.name}"
+			aria-haspopup="dialog"
+		>
+			<span class="cat-text">
+				<span class="cat-name">{cat.name}</span>
+				<span class="cat-sub">{summary(cat)}</span>
+			</span>
+			<ChevronRight size={18} aria-hidden="true" class="cat-chevron" />
+		</button>
+	{/if}
 {/snippet}
 
 <style>
@@ -691,101 +668,53 @@
 		background: var(--color-surface-subtle);
 	}
 
+	/* One tappable row: the full name, one plain line under it, a chevron. */
+	.category-row.tappable {
+		width: 100%;
+		background: transparent;
+		border-top: none;
+		border-left: none;
+		border-right: none;
+		color: inherit;
+		font-family: inherit;
+		text-align: left;
+		cursor: pointer;
+		min-height: 56px;
+	}
+
+	.category-row.tappable:hover {
+		background: var(--color-surface-subtle);
+	}
+
+	.cat-text {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
 	.cat-name {
 		flex: 1;
 		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: 0.9375rem;
+		overflow-wrap: anywhere;
+		font-size: 1rem;
+		font-weight: 500;
 	}
 
-	.reserve-tag {
-		font-size: 0.75rem;
-		color: var(--color-text-subtle);
-		white-space: nowrap;
-	}
-
-	.bucket-chip {
+	.cat-text .cat-name {
 		flex: none;
-		font-size: 0.75rem;
-		text-transform: capitalize;
-		padding: var(--space-1) var(--space-2);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-full);
-		background: transparent;
-		color: var(--color-text-muted);
-		cursor: pointer;
 	}
 
-	.bucket-chip.committed {
-		border-color: var(--color-text-muted);
-		color: var(--color-text);
-		font-weight: 600;
-	}
-
-	.bucket-chip:disabled {
-		opacity: 0.5;
-	}
-
-	.cat-controls {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		flex-wrap: wrap;
-	}
-
-	.reserve-input,
-	.budget-input {
-		width: 72px;
-		height: 32px;
-		padding: 0 var(--space-2);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		background-color: var(--color-surface);
+	.cat-sub {
 		font-size: 0.8125rem;
-		color: var(--color-text);
+		line-height: 1.4;
+		color: var(--color-text-muted);
 	}
 
-	.reserve-input:focus,
-	.budget-input:focus {
-		outline: none;
-		border-color: var(--color-gold);
-	}
-
-	.budget-input {
-		min-width: 80px;
-	}
-
-	.system-tag {
-		font-size: 0.75rem;
-		color: var(--color-text-subtle);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-	}
-
-	.delete-btn {
+	:global(.cat-chevron) {
 		flex: none;
 		color: var(--color-text-subtle);
-		background: transparent;
-		border: none;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: var(--tap-target);
-		height: var(--tap-target);
-		min-width: var(--tap-target);
-		border-radius: var(--radius-full);
-		cursor: pointer;
-		opacity: 0.5;
-		transition:
-			opacity var(--duration-fast) var(--ease-out),
-			color var(--duration-fast) var(--ease-out);
-	}
-
-	.delete-btn:hover {
-		opacity: 1;
-		color: var(--color-clay);
 	}
 
 	.add-cat-toggle {
