@@ -146,6 +146,8 @@ body {
 /* The single scroll surface for the whole app (set on the layout wrapper). */
 .app-scroll {
   height: 100%;
+  /* iOS keyboard: room to scroll a low field clear of it (set by guardViewport). */
+  padding-bottom: var(--app-kb, 0px);
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: none;
@@ -154,7 +156,7 @@ body {
 /* Reserve bottom nav space (moved here from body: body no longer scrolls).
    Only when the nav is shown; auth/admin pages have no nav to clear. */
 .app-scroll.with-nav {
-  padding-bottom: var(--nav-height);
+  padding-bottom: calc(var(--nav-height) + var(--app-kb, 0px));
   /* A focused element scrolls clear of the fixed nav (UI-03). */
   scroll-padding-bottom: calc(var(--nav-height) + var(--space-4));
 }

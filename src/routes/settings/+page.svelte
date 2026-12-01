@@ -5,6 +5,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import type { PageData } from './$types';
 	import { installPrompt } from '$lib/stores/install';
+	import { onMount } from 'svelte';
 	import { setCurrency } from '$lib/utils/money';
 
 	const CURRENCIES = [
@@ -22,6 +23,18 @@
 	let { data }: { data: PageData } = $props();
 
 	let saving = $state(false);
+
+	// iOS has no install event, so the button there explains the manual steps.
+	let isIos = $state(false);
+	let isStandalone = $state(false);
+	let showIosSteps = $state(false);
+	onMount(() => {
+		const ua = navigator.userAgent;
+		isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+		isStandalone =
+			(navigator as Navigator & { standalone?: boolean }).standalone === true ||
+			window.matchMedia('(display-mode: standalone)').matches;
+	});
 	let error = $state<string | null>(null);
 
 	async function patch(fields: Record<string, unknown>) {
@@ -364,6 +377,19 @@
 	<!-- App -->
 	<section class="settings-section" aria-label="App">
 		<h2 class="section-head">App</h2>
+		{#if isIos && !isStandalone && !$installPrompt}
+			<!-- iOS never fires the install event, in Safari or Chrome. Say how to do it by hand. -->
+			<button class="secondary-btn" onclick={() => (showIosSteps = !showIosSteps)} aria-expanded={showIosSteps}>
+				Add to home screen
+			</button>
+			{#if showIosSteps}
+				<ol class="ios-steps">
+					<li>Tap the <strong>Share</strong> icon: a square with an arrow. Chrome shows it next to the address bar, Safari at the bottom.</li>
+					<li>Choose <strong>Add to Home Screen</strong>. If you do not see it, scroll the list or tap View More.</li>
+					<li>Tap <strong>Add</strong>, then open Keel from its new icon. You may need to sign in once there.</li>
+				</ol>
+			{/if}
+		{/if}
 		{#if $installPrompt}
 			<button
 				class="secondary-btn"
@@ -856,6 +882,17 @@
 	}
 
 	.export-btn:hover { background: var(--color-surface-subtle); }
+
+	.ios-steps {
+		margin: 0;
+		padding-left: var(--space-6);
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		font-size: 0.875rem;
+		line-height: 1.5;
+		color: var(--color-text-muted);
+	}
 
 	.secondary-btn {
 		display: inline-flex;

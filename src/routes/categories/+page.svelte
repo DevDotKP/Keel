@@ -8,18 +8,10 @@
 	import { invalidateAll } from '$app/navigation';
 	import { formatPaise, formatPaiseLedger, parseToPaise, formatAmountInput, amountInWordsIndian, formatAmountField } from '$lib/utils/money';
 	import type { PageData } from './$types';
-	import type { Category, CategoryBucket, CategoryKind } from '$lib/types';
+	import type { Category } from '$lib/types';
 
 	let { data }: { data: PageData } = $props();
 
-	let newName = $state('');
-	let newColor = $state('#6B7280');
-	let newParent = $state('');
-	let newKind = $state<CategoryKind>('expense');
-	let newBucket = $state<CategoryBucket>('flexible');
-	let newReserve = $state('');
-	let newBudget = $state('');
-	let submitting = $state(false);
 	let busyId = $state<string | null>(null);
 	let error = $state<string | null>(null);
 
@@ -92,53 +84,6 @@
 			.filter((c) => c.archived_at)
 	);
 
-	const PRESET_COLORS = [
-		'#E07B54', '#E0A82E', '#5FA85D', '#2F7E72',
-		'#5B8DD9', '#8B6DBF', '#C2683C', '#A85D5D',
-		'#6B7280', '#374151', '#0C2340', '#2F4858'
-	];
-
-	async function handleCreate(e: Event) {
-		e.preventDefault();
-		error = null;
-		submitting = true;
-
-		const isIncome = newKind === 'income';
-		const reservePaise = !isIncome && newBucket === 'committed' ? parseToPaise(newReserve) ?? 0 : 0;
-		const budgetPaise = !isIncome ? parseToPaise(newBudget) ?? 0 : 0;
-
-		const res = await fetch('/api/categories', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({
-				name: newName.trim(),
-				color: newColor,
-				kind: newKind,
-				// Parent, bucket, reserve and budget are spending-only concepts.
-				parent_id: isIncome ? null : newParent || null,
-				bucket: isIncome ? 'flexible' : newBucket,
-				daily_reserve_paise: reservePaise,
-				budget_paise: budgetPaise
-			})
-		});
-
-		submitting = false;
-		if (!res.ok) {
-			error = res.status === 409 ? 'Category name already exists' : 'Could not create. Try again.';
-			return;
-		}
-
-		newName = '';
-		newColor = '#6B7280';
-		newParent = '';
-		newKind = 'expense';
-		newBucket = 'flexible';
-		newReserve = '';
-		newBudget = '';
-		addCatOpen = false;
-		await invalidateAll();
-	}
-
 	async function patchCategory(id: string, body: Record<string, unknown>): Promise<boolean> {
 		busyId = id;
 		error = null;
@@ -162,8 +107,25 @@
 		editingId ? (data.tree.flatMap((t) => [t, ...t.children]).find((c) => c.id === editingId) ?? null) : null
 	);
 
-	async function saveEdit(id: string, body: Record<string, unknown>) {
-		if (await patchCategory(id, body)) editingId = null;
+	async function saveEdit(id: string | null, body: Record<string, unknown>) {
+		if (id) {
+			if (await patchCategory(id, body)) editingId = null;
+			return;
+		}
+		busyId = 'new';
+		error = null;
+		const res = await fetch('/api/categories', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(body)
+		});
+		busyId = null;
+		if (!res.ok) {
+			error = res.status === 409 ? 'That name is already used.' : 'Could not add. Try again.';
+			return;
+		}
+		creating = false;
+		await invalidateAll();
 	}
 
 	async function archiveEdit(id: string) {
@@ -182,14 +144,12 @@
 	}
 
 	let activeTab = $state<'spending' | 'income'>('spending');
-	let addCatOpen = $state(false);
+	let creating = $state(false);
 	let confirmState = $state<{ message: string; run: () => void } | null>(null);
 
 	function switchTab(tab: 'spending' | 'income') {
 		if (tab === activeTab) return;
 		activeTab = tab;
-		addCatOpen = false;
-		newKind = tab === 'income' ? 'income' : 'expense';
 	}
 
 	function handleDelete(id: string) {
@@ -258,6 +218,8 @@
 
 	{#if activeTab === 'spending'}
 		<section class="tab-panel">
+			<button type="button" class="add-cat-toggle" onclick={() => (creating = true)}>+ New spending category</button>
+
 			<!-- Overall cycle budget -->
 			<div class="budget-section">
 				<div class="budget-header">
@@ -304,90 +266,12 @@
 			{:else}
 				<EmptyState heading="No spending categories" body="Tap + New to add one." />
 			{/each}
-
-			<!-- Add form -->
-			{#if !addCatOpen}
-				<button class="add-cat-toggle" onclick={() => { addCatOpen = true; newKind = 'expense'; }}>
-					+ New spending category
-				</button>
-			{:else}
-				<form class="add-form" onsubmit={handleCreate} novalidate>
-					<div class="form-head-row">
-						<h2 class="form-head">New spending category</h2>
-						<button type="button" class="form-close" onclick={() => (addCatOpen = false)} aria-label="Close">
-							<X size={18} aria-hidden="true" />
-						</button>
-					</div>
-
-					<div class="field">
-						<label for="cat-name">Name</label>
-						<input id="cat-name" type="text" placeholder="e.g. Food" bind:value={newName} maxlength="50" required />
-					</div>
-
-					<div class="field">
-						<label for="cat-parent">Parent (optional)</label>
-						<select id="cat-parent" bind:value={newParent}>
-							<option value="">None (top level)</option>
-							{#each data.parents as p}
-								<option value={p.id}>{p.name}</option>
-							{/each}
-						</select>
-					</div>
-
-					<div class="field">
-						<span class="field-label">Type</span>
-						<div class="bucket-toggle" role="radiogroup" aria-label="Category type">
-							<label class="bucket-option" class:active={newBucket === 'flexible'}>
-								<input type="radio" name="bucket" value="flexible" bind:group={newBucket} />
-								<span>Everyday</span>
-							</label>
-							<label class="bucket-option" class:active={newBucket === 'committed'}>
-								<input type="radio" name="bucket" value="committed" bind:group={newBucket} />
-								<span>Fixed bill</span>
-							</label>
-						</div>
-					</div>
-
-					{#if newBucket === 'committed'}
-						<div class="field">
-							<label for="cat-reserve">Set aside each day (optional)</label>
-							<div class="amount-row">
-								<span class="currency-symbol" aria-hidden="true">₹</span>
-								<input id="cat-reserve" type="text" inputmode="decimal" placeholder="0" value={newReserve} oninput={(e) => (newReserve = formatAmountField(e.currentTarget))} class="money" />
-								<span class="per-day">/ day</span>
-							</div>
-						</div>
-					{/if}
-
-					<div class="field">
-						<label for="cat-budget">Limit for this cycle (optional)</label>
-						<div class="amount-row">
-							<span class="currency-symbol" aria-hidden="true">₹</span>
-							<input id="cat-budget" type="text" inputmode="decimal" placeholder="0" value={newBudget} oninput={(e) => (newBudget = formatAmountField(e.currentTarget))} class="money" />
-						</div>
-					</div>
-
-					<div class="field">
-						<span class="field-label">Colour</span>
-						<div class="color-grid" role="radiogroup" aria-label="Choose a colour">
-							{#each PRESET_COLORS as color}
-								<label class="color-swatch">
-									<input type="radio" name="color" value={color} bind:group={newColor} />
-									<span class="swatch-circle" class:selected={newColor === color} style="background:{color}" aria-label={color}></span>
-								</label>
-							{/each}
-						</div>
-					</div>
-
-					<button type="submit" class="submit-btn" disabled={submitting || !newName.trim()}>
-						{#if submitting}<Spinner size={18} />{:else}Add category{/if}
-					</button>
-				</form>
-			{/if}
 		</section>
 
 	{:else}
 		<section class="tab-panel">
+			<button type="button" class="add-cat-toggle" onclick={() => (creating = true)}>+ New income category</button>
+
 			{#if incomeCats.length === 0}
 				<EmptyState heading="No income categories" body="Tap + New to add one." />
 			{:else}
@@ -396,43 +280,6 @@
 						{@render categoryRow(inc, false)}
 					{/each}
 				</div>
-			{/if}
-
-			<!-- Add form -->
-			{#if !addCatOpen}
-				<button class="add-cat-toggle" onclick={() => { addCatOpen = true; newKind = 'income'; }}>
-					+ New income category
-				</button>
-			{:else}
-				<form class="add-form" onsubmit={handleCreate} novalidate>
-					<div class="form-head-row">
-						<h2 class="form-head">New income category</h2>
-						<button type="button" class="form-close" onclick={() => (addCatOpen = false)} aria-label="Close">
-							<X size={18} aria-hidden="true" />
-						</button>
-					</div>
-
-					<div class="field">
-						<label for="inc-cat-name">Name</label>
-						<input id="inc-cat-name" type="text" placeholder="e.g. Freelance" bind:value={newName} maxlength="50" required />
-					</div>
-
-					<div class="field">
-						<span class="field-label">Colour</span>
-						<div class="color-grid" role="radiogroup" aria-label="Choose a colour">
-							{#each PRESET_COLORS as color}
-								<label class="color-swatch">
-									<input type="radio" name="color-inc" value={color} bind:group={newColor} />
-									<span class="swatch-circle" class:selected={newColor === color} style="background:{color}" aria-label={color}></span>
-								</label>
-							{/each}
-						</div>
-					</div>
-
-					<button type="submit" class="submit-btn" disabled={submitting || !newName.trim()}>
-						{#if submitting}<Spinner size={18} />{:else}Add category{/if}
-					</button>
-				</form>
 			{/if}
 		</section>
 	{/if}
@@ -464,10 +311,13 @@
 </div>
 
 <CategorySheet
+	open={editing !== null || creating}
 	category={editing}
+	kind={activeTab === 'income' ? 'income' : 'expense'}
+	parents={data.parents}
 	busy={busyId !== null}
 	error={error}
-	onclose={() => (editingId = null)}
+	onclose={() => { editingId = null; creating = false; error = null; }}
 	onsave={saveEdit}
 	onarchive={archiveEdit}
 	ondelete={handleDelete}
@@ -737,160 +587,10 @@
 		color: var(--color-text);
 	}
 
-	.form-head-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-	}
-
-	.form-close {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: var(--tap-target);
-		height: var(--tap-target);
-		border: none;
-		background: transparent;
-		color: var(--color-text-muted);
-		border-radius: var(--radius-full);
-		cursor: pointer;
-	}
-
-	.form-close:hover { color: var(--color-text); }
-
-	.add-form {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-4);
-	}
-
-	.form-head {
-		font-size: 1rem;
-		font-weight: 600;
-	}
-
-	.field {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-2);
-	}
-
-	.field label,
-	.field-label {
-		font-size: 0.875rem;
-		font-weight: 500;
-		color: var(--color-text-muted);
-	}
-
-	.field input,
-	.field select {
-		height: 44px;
-		padding: 0 var(--space-3);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-md);
-		background-color: var(--color-surface);
-		font-size: 1rem;
-		color: var(--color-text);
-	}
-
-	.field input:focus,
-	.field select:focus {
-		outline: none;
-		border-color: var(--color-gold);
-	}
-
-	.bucket-toggle {
-		display: flex;
-		gap: var(--space-2);
-	}
-
-	.bucket-option {
-		flex: 1;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		height: 44px;
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-md);
-		cursor: pointer;
-		font-size: 0.9375rem;
-		color: var(--color-text-muted);
-	}
-
-	.bucket-option.active {
-		border-color: var(--color-text);
-		color: var(--color-text);
-		font-weight: 600;
-		background: var(--color-surface-subtle);
-	}
-
-	.bucket-option input {
-		display: none;
-	}
-
-	.amount-row {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-	}
-
-	.amount-row input {
-		flex: 1;
-	}
-
 	.currency-symbol {
 		font-family: var(--font-display);
 		font-size: 1.25rem;
 		color: var(--color-text-muted);
-	}
-
-	.per-day {
-		font-size: 0.875rem;
-		color: var(--color-text-muted);
-	}
-
-	.color-grid {
-		display: grid;
-		grid-template-columns: repeat(6, 1fr);
-		gap: var(--space-2);
-	}
-
-	.color-swatch input {
-		display: none;
-	}
-
-	.swatch-circle {
-		display: block;
-		width: 36px;
-		height: 36px;
-		border-radius: 50%;
-		cursor: pointer;
-		border: 2px solid transparent;
-		transition: border-color var(--duration-fast) var(--ease-out);
-	}
-
-	.swatch-circle.selected {
-		border-color: var(--color-ink);
-		outline: 2px solid var(--color-gold);
-		outline-offset: 2px;
-	}
-
-	.submit-btn {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		height: 48px;
-		background: var(--color-gold);
-		color: var(--color-ink);
-		font-weight: 700;
-		border: none;
-		border-radius: var(--radius-md);
-		cursor: pointer;
-	}
-
-	.submit-btn:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
 	}
 
 	.error {
@@ -899,10 +599,6 @@
 	}
 
 	/* room for the global select chevron */
-	.field select {
-		padding-right: var(--space-8);
-	}
-
 	.budget-section {
 		display: flex;
 		flex-direction: column;

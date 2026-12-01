@@ -20,7 +20,7 @@ async function signUp(page: Page, email: string, password: string) {
 	await page.waitForURL(/\/(welcome)?(\?.*)?$/, { timeout: 10_000 });
 }
 
-test('categories: edit in a sheet with labelled fields, and no Settle tab', async ({ page }) => {
+test('categories: edit and add in a sheet, no Settle tab, iPhone install steps', async ({ page, browser }) => {
 	await signUp(page, `cats+${Date.now()}@example.com`, 'cats-pass-123');
 	await page.getByRole('button', { name: 'Skip for now' }).click();
 	await page.waitForURL((u) => u.pathname === '/');
@@ -47,4 +47,31 @@ test('categories: edit in a sheet with labelled fields, and no Settle tab', asyn
 
 	const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 	expect(overflow).toBeLessThanOrEqual(0);
+
+	// Adding: the button sits at the top, so it never needs a scroll to the foot of a long page.
+	const add = page.getByRole('button', { name: '+ New spending category' });
+	await expect(add).toBeVisible();
+	await add.click();
+	const created = page.getByRole('dialog', { name: 'New spending category' });
+	await expect(created).toBeVisible();
+	await created.getByLabel('Name').fill('Pets');
+	await created.getByLabel('Limit for this cycle').fill('2,000');
+	await created.getByRole('button', { name: 'Add category' }).click();
+	await expect(created).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Edit Pets' })).toContainText('₹2,000 limit');
+	expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+	// iPhone: iOS never fires an install prompt, so Settings explains Add to Home Screen.
+	const ios = await browser.newContext({
+		viewport: { width: 390, height: 844 },
+		storageState: await page.context().storageState(),
+		userAgent:
+			'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/126.0 Mobile/15E148 Safari/604.1'
+	});
+	const iosPage = await ios.newPage();
+	await iosPage.addInitScript(() => localStorage.setItem('keel_tour_v1', '1'));
+	await iosPage.goto('/settings');
+	await iosPage.getByRole('button', { name: 'Add to home screen' }).click();
+	await expect(iosPage.getByText('Add to Home Screen', { exact: false }).first()).toBeVisible();
+	await ios.close();
 });

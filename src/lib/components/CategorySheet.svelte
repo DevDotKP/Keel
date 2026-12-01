@@ -8,19 +8,28 @@
 	import { keyboardAware } from '$lib/utils/keyboard';
 	import { focusTrap, lockScroll } from '$lib/utils/sheet';
 	import { parseToPaise, formatAmountInput, formatAmountField } from '$lib/utils/money';
-	import type { Category, CategoryBucket } from '$lib/types';
+	import type { Category, CategoryBucket, CategoryKind } from '$lib/types';
 
 	interface Props {
-		category: Category | null;
+		open: boolean;
+		category: Category | null; // null = a new category
+		kind: CategoryKind; // the kind a new category gets
+		parents: Array<{ id: string; name: string }>;
 		busy: boolean;
 		error: string | null;
 		onclose: () => void;
-		onsave: (id: string, body: Record<string, unknown>) => void | Promise<void>;
+		onsave: (id: string | null, body: Record<string, unknown>) => void | Promise<void>;
 		onarchive: (id: string) => void | Promise<void>;
 		ondelete: (id: string) => void;
 	}
 
-	let { category, busy, error, onclose, onsave, onarchive, ondelete }: Props = $props();
+	let { open, category, kind, parents, busy, error, onclose, onsave, onarchive, ondelete }: Props = $props();
+
+	const COLORS = [
+		'#E07B54', '#E0A82E', '#5FA85D', '#2F7E72',
+		'#5B8DD9', '#8B6DBF', '#C2683C', '#A85D5D',
+		'#6B7280', '#374151', '#0C2340', '#2F4858'
+	];
 
 	const reduce = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -28,38 +37,48 @@
 	let bucket = $state<CategoryBucket>('flexible');
 	let budget = $state('');
 	let reserve = $state('');
+	let color = $state('#6B7280');
+	let parent = $state('');
 
 	const toField = (paise: number) => (paise > 0 ? formatAmountInput((paise / 100).toString()) : '');
 
-	// Load the fields each time a different category opens.
+	// Load the fields each time the sheet opens, for a category or for a new one.
 	$effect(() => {
+		if (!open) return;
 		const c = category;
-		if (!c) return;
 		untrack(() => {
-			name = c.name;
-			bucket = c.bucket;
-			budget = toField(c.budget_paise);
-			reserve = toField(c.daily_reserve_paise);
+			name = c?.name ?? '';
+			bucket = c?.bucket ?? 'flexible';
+			budget = c ? toField(c.budget_paise) : '';
+			reserve = c ? toField(c.daily_reserve_paise) : '';
+			color = c?.color ?? '#6B7280';
+			parent = c?.parent_id ?? '';
 		});
 	});
 
-	let isExpense = $derived(category?.kind === 'expense');
+	let isNew = $derived(category === null);
+	let isExpense = $derived((category?.kind ?? kind) === 'expense');
 	let canSave = $derived(name.trim().length > 0 && !busy);
 
 	function submit(e: SubmitEvent) {
 		e.preventDefault();
-		if (!category || !canSave) return;
-		const body: Record<string, unknown> = { name: name.trim() };
+		if (!canSave) return;
+		const body: Record<string, unknown> = { name: name.trim(), color };
 		if (isExpense) {
 			body.bucket = bucket;
 			body.budget_paise = parseToPaise(budget) ?? 0;
 			body.daily_reserve_paise = bucket === 'committed' ? (parseToPaise(reserve) ?? 0) : 0;
 		}
-		void onsave(category.id, body);
+		if (isNew) {
+			body.kind = kind;
+			body.parent_id = isExpense ? parent || null : null;
+			if (!isExpense) body.bucket = 'flexible';
+		}
+		void onsave(category?.id ?? null, body);
 	}
 </script>
 
-{#if category}
+{#if open}
 	<div
 		class="backdrop"
 		role="button"
@@ -83,7 +102,7 @@
 		transition:fly={{ y: 40, duration: reduce ? 0 : 240 }}
 	>
 		<div class="sheet-header">
-			<h2 id="cat-sheet-title" class="sheet-title">Edit category</h2>
+			<h2 id="cat-sheet-title" class="sheet-title">{isNew ? (isExpense ? 'New spending category' : 'New income category') : 'Edit category'}</h2>
 			<button type="button" class="icon-btn" onclick={onclose} aria-label="Close">
 				<X size={20} />
 			</button>
@@ -93,8 +112,27 @@
 			<div class="sheet-body">
 				<div class="field">
 					<label for="cat-edit-name" class="field-label">Name</label>
-					<input id="cat-edit-name" type="text" maxlength="50" bind:value={name} autocomplete="off" />
+					<input
+						id="cat-edit-name"
+						type="text"
+						maxlength="50"
+						placeholder={isNew ? (isExpense ? 'e.g. Food' : 'e.g. Freelance') : ''}
+						bind:value={name}
+						autocomplete="off"
+					/>
 				</div>
+
+				{#if isNew && isExpense && parents.length > 0}
+					<div class="field">
+						<label for="cat-edit-parent" class="field-label">Group under (optional)</label>
+						<select id="cat-edit-parent" bind:value={parent}>
+							<option value="">Nothing, keep it on its own</option>
+							{#each parents as p}
+								<option value={p.id}>{p.name}</option>
+							{/each}
+						</select>
+					</div>
+				{/if}
 
 				{#if isExpense}
 					<fieldset class="field">
@@ -151,15 +189,30 @@
 					{/if}
 				{/if}
 
-				<div class="danger-row">
-					<button type="button" class="quiet-btn" onclick={() => onarchive(category.id)} disabled={busy}>
-						<Archive size={16} aria-hidden="true" /> Archive
-					</button>
-					<button type="button" class="quiet-btn danger" onclick={() => ondelete(category.id)} disabled={busy}>
-						<Trash2 size={16} aria-hidden="true" /> Delete
-					</button>
-				</div>
-				<p class="help">Archive hides it from pickers and keeps your history. Delete removes it for good.</p>
+				<fieldset class="field">
+					<legend class="field-label">Colour</legend>
+					<div class="color-grid" role="radiogroup" aria-label="Choose a colour">
+						{#each COLORS as c}
+							<label class="color-swatch">
+								<input type="radio" name="cat-color" value={c} bind:group={color} />
+								<span class="swatch" class:selected={color === c} style="background:{c}"></span>
+								<span class="sr-only">{c}</span>
+							</label>
+						{/each}
+					</div>
+				</fieldset>
+
+				{#if category}
+					<div class="danger-row">
+						<button type="button" class="quiet-btn" onclick={() => onarchive(category.id)} disabled={busy}>
+							<Archive size={16} aria-hidden="true" /> Archive
+						</button>
+						<button type="button" class="quiet-btn danger" onclick={() => ondelete(category.id)} disabled={busy}>
+							<Trash2 size={16} aria-hidden="true" /> Delete
+						</button>
+					</div>
+					<p class="help">Archive hides it from pickers and keeps your history. Delete removes it for good.</p>
+				{/if}
 			</div>
 
 			<div class="sheet-footer">
@@ -167,7 +220,7 @@
 					<p class="soft-error" role="alert">{error}</p>
 				{/if}
 				<button type="submit" class="submit-btn" disabled={!canSave}>
-					{#if busy}<Spinner size={18} label="Saving" />{:else}Save{/if}
+					{#if busy}<Spinner size={18} label="Saving" />{:else}{isNew ? 'Add category' : 'Save'}{/if}
 				</button>
 			</div>
 		</form>
@@ -270,6 +323,45 @@
 		font-size: 1rem;
 		width: 100%;
 		min-width: 0;
+	}
+	select {
+		min-height: var(--tap-target);
+		padding: 0 var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-subtle);
+		color: var(--color-text);
+		font-family: inherit;
+		font-size: 1rem;
+		width: 100%;
+	}
+	.color-grid {
+		display: grid;
+		grid-template-columns: repeat(6, 1fr);
+		gap: var(--space-2);
+	}
+	.color-swatch {
+		position: relative;
+		display: grid;
+		place-items: center;
+		min-height: var(--tap-target);
+		cursor: pointer;
+	}
+	.color-swatch input {
+		position: absolute;
+		opacity: 0;
+		inset: 0;
+		cursor: pointer;
+	}
+	.swatch {
+		width: 32px;
+		height: 32px;
+		border-radius: 50%;
+		border: 2px solid transparent;
+	}
+	.swatch.selected {
+		border-color: var(--color-text);
+		box-shadow: 0 0 0 2px var(--color-surface);
 	}
 	.amount-row {
 		display: flex;

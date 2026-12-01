@@ -1,7 +1,9 @@
 <script lang="ts">
 	import '../app.css';
 	import { page, navigating } from '$app/state';
+	import { onMount } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
+	import { guardViewport } from '$lib/utils/viewport-guard';
 	import BottomNav from '$lib/components/BottomNav.svelte';
 	import OfflineBanner from '$lib/components/OfflineBanner.svelte';
 	import ClarityLoader from '$lib/components/ClarityLoader.svelte';
@@ -25,6 +27,7 @@
 	// The app scrolls inside this wrapper, not the document (iOS bounce fix).
 	// SvelteKit resets window scroll on navigation; the wrapper is ours to reset.
 	let scroller = $state<HTMLDivElement | undefined>();
+	onMount(() => guardViewport());
 	afterNavigate((nav) => {
 		if (nav.type !== 'popstate') scroller?.scrollTo(0, 0);
 	});
