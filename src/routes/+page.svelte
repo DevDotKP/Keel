@@ -32,6 +32,10 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 
 	function runwayExtra(r: RunwaySummary): number | null {
 		if (r.days_est === null || r.days_committed === null) return null;
+		// Committed pace comes only from logged spending in committed categories. When bills are
+		// not logged it reads near zero and promises months. Show the line only for a claim a
+		// person can believe: at most 90 extra days, and a real gain over today's estimate.
+		if (r.days_committed >= 90) return null;
 		const extra = r.days_committed - r.days_est;
 		return extra > 1 ? extra : null;
 	}
