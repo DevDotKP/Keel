@@ -18,6 +18,11 @@
 		"binding": "AI"
 	},
 
+	// Fresh Start is on in production (owner asked for it on 2026-12-01).
+	"vars": {
+		"FRESH_START_ENABLED": "true"
+	},
+
 	"env": {
 		"preview": {
 			// Previews run unreviewed branch code on public URLs; they must NEVER

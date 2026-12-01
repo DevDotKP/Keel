@@ -26,6 +26,12 @@ async function noHorizontalScroll(page: Page) {
 	expect(overflow).toBeLessThanOrEqual(0);
 }
 
+/** Whether the ledger holds an entry with this description. Read from the API: on the first day of a cycle, entries from two days ago sit in a collapsed older cycle. */
+async function hasEntry(page: Page, description: string): Promise<boolean> {
+	const list = (await (await page.request.get('/api/transactions?limit=200')).json()) as Array<{ description: string | null }>;
+	return list.some((t) => t.description === description);
+}
+
 async function startFresh(page: Page, balance: string | null) {
 	await page.goto('/settings');
 	await page.getByRole('link', { name: /Fresh start/ }).click();
@@ -74,12 +80,15 @@ test('fresh start: reset, balance, archive, export, undo, reset again, delete', 
 	});
 	expect(rec.ok()).toBe(true);
 	await page.reload();
-	await expect(page.getByText('e2e old 1')).toBeVisible();
+	expect(await hasEntry(page, 'e2e old 1')).toBe(true);
+
+	// The dashboard carries a Start fresh button of its own.
+	await expect(page.getByTestId('dashboard-fresh-start')).toBeVisible();
 
 	// Reset with an opening balance.
 	await startFresh(page, '25,000');
 	await expect(page.getByText(/^Fresh start from .*\. Undo until .*\.$/)).toBeVisible();
-	await expect(page.getByText('e2e old 1')).toHaveCount(0);
+	expect(await hasEntry(page, 'e2e old 1')).toBe(false);
 	const acct = await (await page.request.get('/api/account')).json();
 	expect(acct.balance_paise).toBe(2500000);
 	await noHorizontalScroll(page);
@@ -106,11 +115,11 @@ test('fresh start: reset, balance, archive, export, undo, reset again, delete', 
 	// Undo brings the entries back.
 	await page.getByRole('button', { name: 'Undo fresh start' }).click();
 	await page.waitForURL((u) => u.pathname === '/');
-	await expect(page.getByText('e2e old 1')).toBeVisible();
+	expect(await hasEntry(page, 'e2e old 1')).toBe(true);
 
 	// Fresh start again, skip the balance, then delete the archive for good.
 	await startFresh(page, null);
-	await expect(page.getByText('e2e old 1')).toHaveCount(0);
+	expect(await hasEntry(page, 'e2e old 1')).toBe(false);
 	await page.goto('/settings/past-cycles');
 	await page.getByRole('link', { name: /3 entries/ }).click();
 	await page.getByRole('button', { name: 'Delete permanently' }).click();

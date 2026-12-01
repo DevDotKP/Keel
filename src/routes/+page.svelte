@@ -540,6 +540,9 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 					</section>
 				{/if}
 			{/if}
+			{#if data.freshStartEnabled && !data.welcomeBack}
+				<a class="fresh-link" href="/settings/fresh-start" data-testid="dashboard-fresh-start">Start fresh</a>
+			{/if}
 		{/if}
 
 		<!-- Ledger: this cycle expanded, older cycles collapsed into per-cycle bars -->
@@ -995,6 +998,21 @@ import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 	}
 
 	/* ── Settle card (opens the settle popup) ──────────────────────────────────────── */
+	.fresh-link {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		align-self: flex-start;
+		min-height: var(--tap-target);
+		padding: 0 var(--space-4);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-full);
+		color: var(--color-text);
+		font-size: 0.9375rem;
+		font-weight: 500;
+		text-decoration: none;
+	}
+
 	.welcome-card {
 		display: flex;
 		flex-direction: column;
